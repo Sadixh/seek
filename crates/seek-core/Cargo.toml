@@ -1,0 +1,32 @@
+[package]
+name = "seek-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "Search engine, index and query language for Seek."
+publish = false
+
+[dependencies]
+memchr.workspace = true
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+workspace = true
+features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_System_LibraryLoader",
+    "Win32_Security",
+]
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "seek-bench"
+path = "src/bin/seek-bench.rs"

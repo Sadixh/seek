@@ -1,0 +1,50 @@
+name: Bug report
+description: Something doesn't work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. For security problems, please use private vulnerability reporting instead (see SECURITY.md).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open the launcher
+        2. Type …
+        3. …
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Seek version
+      description: Settings › About
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version and display scaling
+      placeholder: Windows 11 24H2, 150 %, two monitors
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Installed or portable?
+      options: [Installer, Portable ZIP, Built from source]
+  - type: textarea
+    id: log
+    attributes:
+      label: Log (optional)
+      description: See docs/TROUBLESHOOTING.md for how to collect `seek.log`. Check it for paths you don't want to share.
+      render: text

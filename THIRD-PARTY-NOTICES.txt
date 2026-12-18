@@ -1,0 +1,54 @@
+Seek — third-party notices
+==========================
+
+Seek itself is licensed under MIT OR Apache-2.0 (see LICENSE-MIT and
+LICENSE-APACHE). The Seek executable also contains code from the projects
+below. Each is used under the MIT license (several are dual-licensed; the
+MIT option is the one relied on here). Their notices follow.
+
+  Component                 Version   License (as published)     Used under
+  ------------------------  --------  -------------------------  ----------
+  memchr                    2.8.4     Unlicense OR MIT           MIT
+  windows-sys               0.60.2    MIT OR Apache-2.0          MIT
+  windows-targets           0.53.5    MIT OR Apache-2.0          MIT
+  windows_x86_64_gnu        0.53.1    MIT OR Apache-2.0          MIT
+  Rust standard library     1.100.1   MIT OR Apache-2.0          MIT
+
+Builds made with the x86_64-pc-windows-gnu toolchain also statically link
+start-up and support code from the MinGW-w64 runtime and libgcc. The
+MinGW-w64 runtime is distributed under the Zope Public License 2.1 and
+permissive notices; libgcc is covered by the GCC Runtime Library Exception,
+which places no conditions on the resulting executable. Builds made with the
+MSVC toolchain do not contain this code.
+
+The icons, logo, installer artwork and all other visual assets are original
+to Seek and are generated from code in this repository (tools/icongen).
+
+------------------------------------------------------------------------------
+memchr — Copyright (c) 2015 Andrew Gallant
+------------------------------------------------------------------------------
+windows-sys, windows-targets, windows_x86_64_gnu — Copyright (c) Microsoft
+Corporation.
+------------------------------------------------------------------------------
+Rust standard library — Copyright (c) The Rust Project Developers.
+------------------------------------------------------------------------------
+
+Each of the copyright holders above licenses their work under these terms:
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

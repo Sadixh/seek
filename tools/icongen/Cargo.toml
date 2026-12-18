@@ -1,0 +1,13 @@
+[package]
+name = "icongen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Generates Seek's icon assets."
+
+[lints]
+workspace = true
+
+[dependencies]
+seek-core = { path = "../../crates/seek-core" }
