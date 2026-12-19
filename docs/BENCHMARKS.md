@@ -133,7 +133,7 @@ prefilter and a branch-free matcher changed the same query sets as follows:
 The redesign (new logo and icons, one palette for every surface, the
 restyled settings window, example searches, friendly paths, themed menus)
 changed UI code, artwork and strings. The index, scanner, search and ranking
-code did not change (`git diff 9d628b8 -- crates/seek-core/src/index` is
+code did not change (`git diff 8acbe19 -- crates/seek-core/src/index` is
 empty), so the search results further down describe the same code in both
 builds. The comparison below was made on 19 December 2026 on the machine
 described above, with both builds compiled the same way (`cargo build
@@ -282,7 +282,7 @@ slightly. `SHA256SUMS.txt` in `dist/` lists the hashes of the packaged files.
 ## Release audit, 19 December 2026
 
 Measured during the independent audit ([AUDIT_REPORT.md](AUDIT_REPORT.md)).
-**HEAD** is commit `6ad7626`, built in its own worktree; **audit** is the
+**HEAD** is commit `27e34fd`, built in its own worktree; **audit** is the
 working tree with the audit fixes. Both were release builds with the same
 toolchain, run alternately from one portable folder (`seek.portable`) on a
 synthetic tree of 121,207 entries, so no real user data or configuration

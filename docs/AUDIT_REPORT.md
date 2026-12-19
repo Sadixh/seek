@@ -1,6 +1,6 @@
 # Seek — engineering, security and release-readiness audit
 
-19 December 2026. Independent audit of the repository at `6ad7626` (the
+19 December 2026. Independent audit of the repository at `27e34fd` (the
 redesign plus benchmarks), with fixes. Everything below separates what was
 **confirmed** (reproduced, then shown fixed by a test or a live run) from what
 is **hypothetical** (found by reading code or documentation, not
@@ -18,15 +18,15 @@ or elevated, and the machine was not rebooted.
 
 | Claim | Result | How |
 |---|---|---|
-| Commits `9d628b8`, `47736c1`, `6ad7626` | confirmed | `git log` |
-| `seek.exe` ≈ 1.53 MB | confirmed: 1,527,808 bytes | release build of `6ad7626` in a separate worktree |
+| Commits `8acbe19`, `675c4de`, `27e34fd` | confirmed | `git log` |
+| `seek.exe` ≈ 1.53 MB | confirmed: 1,527,808 bytes | release build of `27e34fd` in a separate worktree |
 | Idle private working set 3.9 MB | confirmed: 3.70–4.01 MB | portable instance, 121K entries, 4 processes |
 | Launcher open 7.75 MB | consistent: 7.18–7.21 MB | smaller synthetic data set than the original 431K profile |
 | p95 startup 24.8 ms | not reproduced exactly: startup is bimodal, about 22 or 35 ms per process (§6) | `SEEK_TRACE=1` |
 | p95 hotkey 22.0 ms | 13.2 ms | posted `WM_HOTKEY`, which is a different method from the original's |
 | p95 keystroke 28.1 ms | 28.0 ms | posted `WM_CHAR`, 121K entries |
 | p95 1M search 17.7 ms | not re-run on the real 1.03M-entry `D:` drive, to avoid a long disk-bound test while the machine was in use; synthetic 1M: 11.5–15.6 ms | `seek-bench synth 1000000` |
-| 119 tests | confirmed | `cargo test --workspace --locked` at `6ad7626` |
+| 119 tests | confirmed | `cargo test --workspace --locked` at `27e34fd` |
 | 0 clippy warnings | confirmed, also with `-D warnings` | `cargo clippy --workspace --all-targets` |
 | Two dependencies | confirmed: `windows-sys` and `memchr` direct; the lockfile has 11 more crates, all from the `windows-sys` family (`windows-targets`, `windows-link`, import libraries) | `Cargo.lock` |
 
@@ -65,7 +65,7 @@ access; **P3** minor issues, documentation and hygiene.
 * **Cause:** the unit was cut off as the last *byte*. A value ending in a
   multi-byte character (`date:həftə`, `date:5ş`) split inside it and panicked.
 * **Impact:** the panic ended the search thread. From then on, no query
-  showed results until Seek was restarted. Live, at `6ad7626`: after typing
+  showed results until Seek was restarted. Live, at `27e34fd`: after typing
   `date:həftə` the launcher stayed blank for every later query and the
   process had 11 threads instead of 12. Azerbaijani and Turkish users can hit
   this by normal typing.
@@ -82,7 +82,7 @@ access; **P3** minor issues, documentation and hygiene.
 
 ### F2 — excluded entries stored after an early exit (P1, privacy)
 
-* **Where:** `crates/seek-core/src/engine.rs:1441` (`compact`); at `6ad7626`
+* **Where:** `crates/seek-core/src/engine.rs:1441` (`compact`); at `27e34fd`
   it was `:1243`, which installed with `self.hash()`.
 * **Cause:** compaction stamped the segment and delta with the hash of the
   *current* settings, although they were built under the *old* ones. If the
@@ -99,7 +99,7 @@ access; **P3** minor issues, documentation and hygiene.
 
 ### F3 — watcher/indexer deadlock (P1)
 
-* **Where:** `engine.rs:129` (`WatchGate`) and `:1285`; at `6ad7626`,
+* **Where:** `engine.rs:129` (`WatchGate`) and `:1285`; at `27e34fd`,
   `:1122` (`tx.send(Cmd::Watch(m))`).
 * **Cause:** the watcher thread blocked on a bounded channel (4,096
   commands) that the indexer drains. When the indexer stopped the watcher
@@ -188,7 +188,7 @@ access; **P3** minor issues, documentation and hygiene.
 
 ### F8 — overflow during a scan ignored (P2)
 
-* **Where:** `engine.rs:1305` (`events_lost`); at `6ad7626`, `:1429`.
+* **Where:** `engine.rs:1305` (`events_lost`); at `27e34fd`, `:1429`.
 * **Cause:** on kernel-buffer overflow, Seek started a rescan only if no
   scan was running. During a scan, the lost events were simply gone, and the
   running scan may already have passed those folders.
@@ -257,7 +257,7 @@ This is one mechanism behind the 26 MB / 70 % idle spike (§6).
   extracted from a downloaded ZIP, changed the icon of every folder.
 * **Fix:** the shared folder icon is always taken from Seek's own data
   folder.
-* **Verified:** live at `6ad7626`, both a starred and a plain folder showed
+* **Verified:** live at `27e34fd`, both a starred and a plain folder showed
   the star; after the fix, both showed the plain icon.
   `folder_icons_come_from_a_plain_folder` (`icons.rs:316`).
 
@@ -271,9 +271,9 @@ This is one mechanism behind the 26 MB / 70 % idle spike (§6).
 
 ### F14–F18 — documentation, scripts, CI, hygiene (P3)
 
-* **F14:** `docs/BUILDING.md` at `6ad7626` had every capital `S` replaced by
+* **F14:** `docs/BUILDING.md` at `27e34fd` had every capital `S` replaced by
   `e` and `T` by `o` ("# Building eeek"). It is now restored line by line
-  from `47736c1`, with `6ad7626`'s new icon section fixed by hand.
+  from `675c4de`, with `27e34fd`'s new icon section fixed by hand.
 * **F15:** `seek.log` also records rare errors (hotkey registration, failed
   saves) without `SEEK_TRACE`. ARCHITECTURE §8 now says so.
 * **F16:** `scripts/bench-compare.ps1` read
@@ -352,7 +352,7 @@ Not reproduced, or out of reach without disruptive steps:
 
 ### The 26 MB / 70 % CPU idle window
 
-This window was seen once in `6ad7626`'s benchmark run and did not recur
+This window was seen once in `27e34fd`'s benchmark run and did not recur
 there. It was not reproduced exactly in this audit. Three mechanisms can
 each produce such a window; the cause is **probable, not confirmed**:
 
@@ -449,7 +449,7 @@ the private working set is under 10 MB.
 
 ## 9. Scores
 
-These are judgement calls. "Before" is `6ad7626` as found by this audit,
+These are judgement calls. "Before" is `27e34fd` as found by this audit,
 with the defects above counted against it. "After" is the audit build.
 Unverified items count against both.
 
