@@ -27,10 +27,10 @@ $version = (Select-String -Path "Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"'
 Write-Host "Seek $version"
 
 if (-not $SkipTests) {
-    cargo test --workspace --release
+    cargo test --workspace --release --locked
     if ($LASTEXITCODE -ne 0) { throw "tests failed" }
 }
-cargo build --release -p seek
+cargo build --release -p seek --locked
 if ($LASTEXITCODE -ne 0) { throw "build failed" }
 
 $dist = Join-Path $root "dist"

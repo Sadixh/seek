@@ -169,12 +169,15 @@ if ($Phase -in 'latency', 'all') {
 
 if ($Phase -in 'memory', 'all') {
   Write-Host "== memory =="
-  function PWS { $c = (Get-Counter '\Process V2(seek*)\Working Set - Private' -ErrorAction Stop).CounterSamples | Measure-Object CookedValue -Sum; $c.Sum / 1MB }
+  # Private working set of this one process. (A '\Process V2(seek*)' counter
+  # would also add any other seek* process, such as seek-bench or a copy
+  # that is still exiting.)
+  function PWS($p) { (Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter "IDProcess=$($p.Id)" -ErrorAction Stop).WorkingSetPrivate / 1MB }
   function PB($p) { $p.Refresh(); $p.PrivateMemorySize64 / 1MB }
   function Window($b, $p, $label, $rep, $secs) {
     $p.Refresh(); $cpu0 = $p.TotalProcessorTime.TotalMilliseconds; $sw = [Diagnostics.Stopwatch]::StartNew()
     $n = [int]($secs / 5)
-    for ($i = 0; $i -lt $n; $i++) { Add-Row $b "mem_pws_mb_$label" $rep (PWS); Add-Row $b "mem_privbytes_mb_$label" $rep (PB $p); Start-Sleep -Seconds 5 }
+    for ($i = 0; $i -lt $n; $i++) { Add-Row $b "mem_pws_mb_$label" $rep (PWS $p); Add-Row $b "mem_privbytes_mb_$label" $rep (PB $p); Start-Sleep -Seconds 5 }
     $p.Refresh(); $cpu1 = $p.TotalProcessorTime.TotalMilliseconds
     Add-Row $b "cpu_pct_$label" $rep (100.0 * ($cpu1 - $cpu0) / $sw.Elapsed.TotalMilliseconds)
   }
@@ -187,9 +190,9 @@ if ($Phase -in 'memory', 'all') {
       Window $b $p 'idle_fresh' $r $MemWindow
       [void][In]::HotkeyOpen($pid_, 1500); Start-Sleep -Milliseconds 400
       [In]::Type('report', 150); Start-Sleep -Seconds 4
-      Add-Row $b 'mem_pws_mb_launcher_open' $r (PWS); Add-Row $b 'mem_privbytes_mb_launcher_open' $r (PB $p)
+      Add-Row $b 'mem_pws_mb_launcher_open' $r (PWS $p); Add-Row $b 'mem_privbytes_mb_launcher_open' $r (PB $p)
       Start-Sleep -Seconds 3
-      Add-Row $b 'mem_pws_mb_launcher_open' $r (PWS); Add-Row $b 'mem_privbytes_mb_launcher_open' $r (PB $p)
+      Add-Row $b 'mem_pws_mb_launcher_open' $r (PWS $p); Add-Row $b 'mem_privbytes_mb_launcher_open' $r (PB $p)
       [In]::Key(0x1B); [void][In]::WaitHidden($pid_, 1000); Start-Sleep -Seconds 12
       Window $b $p 'idle_after_use' $r $MemWindow
       Stop-Seek $b $p
