@@ -1,6 +1,6 @@
 # Development status — Seek 0.1.0
 
-Last updated: 18 December 2026. This page separates what was **verified**
+Last updated: 19 December 2026. This page separates what was **verified**
 (and how) from what is only **implemented**, and lists known gaps. Nothing
 here is claimed as tested unless it was.
 
@@ -14,7 +14,7 @@ the development machine · **M** = measured (see
 
 | Item | Status |
 |---|---|
-| Alt+Space opens and closes the launcher; typing searches immediately | L, M |
+| Alt+Space opens and closes the launcher; typing searches immediately | L, M (400 presses per build, none missed) |
 | Arrow keys, Enter, Esc, Tab actions, Ctrl+Enter, Alt+1…9 | L (core keys); the full shortcut list is —  |
 | Actions panel and right-click menu | L |
 | Hotkey taken by another app: reported in notification and Settings › Launcher | L (both Alt+Space and the fallback were taken) |
@@ -23,6 +23,11 @@ the development machine · **M** = measured (see
 | Opens on the monitor with the pointer / focused window / primary | — (one monitor available) |
 | Ignored while a full-screen app runs | — |
 | Light and dark themes, rounded corners, accent colour | L |
+| Example searches before the first query; friendly folder paths; key hints | L |
+| Right-click menu in the dark theme | L |
+| Launcher states in light and dark: empty, results, selected row, actions panel, context menu, no results, calculator, unit conversion, settings row, command, web row, long query | L (captured and inspected) |
+| Text size 80 % and 150 %, compact density, narrow width (480 px), fewer results, Windows accent | L |
+| Footer shows a key hint on every row type (Esc Close on rows without secondary keys) | L |
 | High-contrast mode | — |
 | Display scaling 125–200 %, moving between monitors with different DPI | — (test display ran at 100 %) |
 | IME input (Chinese/Japanese/Korean) | — (standard `EDIT` control; not tried) |
@@ -31,7 +36,7 @@ the development machine · **M** = measured (see
 
 | Item | Status |
 |---|---|
-| Bar and dropdown results, focus only on click | L |
+| Bar and dropdown results, focus only on click | L (light and dark) |
 | Launcher and widget running together | L |
 | Switching modes in Settings without restart | — |
 | Drag, lock, collapse, opacity, keep on top, reset position | — |
@@ -85,10 +90,11 @@ the development machine · **M** = measured (see
 
 | Item | Status |
 |---|---|
-| Eight pages, immediate apply, atomic save | L (General, Launcher, Indexing pages); A (parser, round trip) |
+| Eight pages, immediate apply, atomic save | L (all eight pages rendered in light and dark; theme, accent and widget switch changed live); A (parser, round trip) |
 | Hotkey capture | — |
 | Folder pickers, validation messages | — |
-| Dark mode for the settings window | not implemented (uses the standard light Win32 controls) |
+| Light and dark settings window (switches, drop-downs, fields, lists, scrolling) | L |
+| Keyboard navigation and screen-reader names after the restyle | — (controls are the same Win32 controls as before; not re-checked with Narrator) |
 
 ### Packaging
 
@@ -108,11 +114,16 @@ the development machine · **M** = measured (see
 ## Performance targets
 
 All met on the development machine except cold start, which was not
-measured after a reboot. See [BENCHMARKS.md](BENCHMARKS.md).
+measured after a reboot. The redesigned build was compared with 0.1.0 under
+identical, alternating conditions (startup, hotkey activation, typing, memory,
+idle CPU, search over 1M entries): equal within noise, typing about 2 ms
+faster. The earlier open question on hotkey activation is closed (300 and 100
+samples per build, p50 and p95 equal). See [BENCHMARKS.md](BENCHMARKS.md).
 
 ## Known limitations
 
-1. Settings window uses standard (light) Win32 controls even in dark mode.
+1. Confirmation and information dialogs are standard Windows message boxes,
+   which stay light in the dark theme.
 2. No animations (none are needed for function; reduced-motion settings are
    therefore respected trivially).
 3. Disconnected drives are not rescanned automatically when they return.
@@ -134,8 +145,8 @@ measured after a reboot. See [BENCHMARKS.md](BENCHMARKS.md).
 |---|---|
 | Builds without warnings (`clippy --all-targets`) | pass (0 warnings) |
 | Formatting (`cargo fmt --check`) | pass |
-| Tests | pass: 112 tests (94 unit, 9 relevance, 4 engine, 3 app, 2 icon tool) |
-| Performance targets | pass, except cold start not verified |
+| Tests | pass: 119 tests (95 unit, 9 relevance, 4 engine, 6 app, 5 icon tool) |
+| Performance targets | pass, except cold start not verified; no regression against 0.1.0 |
 | Security review (threat model, protected locations, no network) | pass, with open risks listed in the threat model |
 | Live UI verification | partial (see tables above) |
 | Accessibility with a real screen reader | not done |

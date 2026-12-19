@@ -2,13 +2,14 @@
 
 ## Getting started
 
-After installing, Seek starts in the background and shows a magnifier icon
+After installing, Seek starts in the background and shows its blue logo
 in the notification area. Press <kbd>Alt</kbd>+<kbd>Space</kbd> anywhere to
 open the launcher, type, and press <kbd>Enter</kbd>.
 
 The first time, Seek indexes your user folder in the background. Apps,
 settings and the calculator work immediately; files appear as indexing
-progresses (Settings › Indexing shows the progress).
+progresses (Settings › Indexing shows the progress). Until you have searched
+for something, the launcher shows a few example searches to get you started.
 
 If another app already uses <kbd>Alt</kbd>+<kbd>Space</kbd>, Seek uses
 <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd> instead and tells you so.
@@ -48,12 +49,12 @@ Right-click a result for the same actions.
 
 ## The desktop widget
 
-Turn it on in Settings › General › *Interface* (**Desktop widget** or
-**Launcher and widget**), or from the tray menu.
+Turn it on with **Show the desktop widget** in Settings › Desktop widget,
+in Settings › General › *Open Seek with*, or from the tray menu.
 
 * Click it and type; results drop down below (or above, near the bottom of
   the screen).
-* Drag it by the magnifier icon or the dotted grip to move it. It remembers
+* Drag it by the logo or the dotted grip to move it. It remembers
   its position, and moves back on screen if that place is no longer visible
   (for example after a monitor is disconnected). In the widget,
   <kbd>Esc</kbd> first clears the text, then closes the results.
@@ -120,8 +121,8 @@ Open them from the tray menu, by typing `settings` in the launcher, or with
 
 | Page | What's there |
 |---|---|
-| General | interface (launcher / widget / both), start with Windows, tray icon, open on startup, language, restore defaults |
-| Appearance | theme (system / light / dark), accent colour, text size, density |
+| General | open Seek with (launcher / widget / both), start with Windows, tray icon, open on startup, language, restore defaults |
+| Appearance | theme (system / light / dark), accent colour (Seek blue, the Windows accent or your own `#RRGGBB`), text size, density |
 | Launcher | shortcut, monitor, position, width, number of results, what happens to the last search, hide on focus loss, ignore the shortcut in full-screen apps |
 | Widget | on/off, width, size, opacity, keep on top, auto-collapse, lock, hide in full screen, reset position |
 | Search | which sources to search, typo tolerance, hidden files, web fallback, search engine (or your own URL with `{query}`) |

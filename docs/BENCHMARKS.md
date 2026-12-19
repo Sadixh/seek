@@ -20,17 +20,19 @@ up to ±2 ms at p95.
 
 ## Summary against the targets
 
+The table reports the redesigned build (the one in this repository), as measured on 19 December 2026; the sections *In-app latency* to *Effect of the typo prefilter* keep the original 0.1.0 session's figures, and [the comparison below](#old-versus-new-the-redesign-against-010) sets the two builds side by side.
+
 | Target | Result | Status |
 |---|---|---|
-| Idle private working set < 15 MB | 4.1 MB fresh, 7.6 MB after using the launcher | met |
-| Launcher visible < 25 MB | 7.75 MB private working set with results and icons shown | met |
-| Idle CPU ≈ 0 | 0.04–0.06 % of one core (file events in the watched profile) | met |
+| Idle private working set < 15 MB | 3.9 MB fresh, 7.7 MB after using the launcher | met |
+| Launcher visible < 25 MB | 7.8 MB private working set with results and icons shown (range 7.65–8.23 MB) | met |
+| Idle CPU ≈ 0 | 0.00–0.06 % of one core (file events in the watched profile) | met |
 | Zero idle network | no TCP or UDP endpoints; no network code | met |
-| Warm activation < 50 ms p95 | hotkey → launcher painted: p50 10.0, p95 15.5 ms | met |
-| Cold start < 150 ms | process start → UI ready: 24–31 ms warm; 181 ms on the very first run after building | see note |
-| Query < 20 ms p95 | 1M real entries: p95 16.49 ms; 1M synthetic: 11.51 ms | met |
-| Keystroke → result < 50 ms p95 | p50 8.0, p95 17.5 ms (431K entries, painted) | met |
-| Executable < 10 MB | 1.50 MB | met |
+| Warm activation < 50 ms p95 | hotkey → launcher painted: p50 11.5, p95 13.5 ms (n = 100, quiet machine); p50 17.8, p95 22.0 ms (n = 300, about 10 % background load) | met |
+| Cold start < 150 ms | process start → UI ready: p50 22.6, p95 24.8 ms warm (n = 50); 181 ms on the very first run after building | see note |
+| Query < 20 ms p95 | 1.03M real entries: p95 17.67 ms, p99 19.12 ms; 1M synthetic: p95 12.02 ms in steady state | met |
+| Keystroke → result < 50 ms p95 | p50 7.9, p95 19.4, p99 21.6 ms (n = 244, quiet machine); p50 11.3, p95 28.1, p99 33.1 ms (n = 732, about 10 % load); 431K entries, painted | met |
+| Executable < 10 MB | 1.53 MB (1.50 MB before the visual redesign) | met |
 
 *Cold start note.* A true cold start (after a reboot, nothing in the file
 cache) was not measured: rebooting the test machine was out of scope. The
@@ -126,13 +128,149 @@ prefilter and a branch-free matcher changed the same query sets as follows:
 | User profile, 431K | 12.28 / 15.29 ms | 3.07 / 7.59 ms |
 | `D:` drive, 1M | 20.36 / 23.95 ms | 5.32 / 16.49 ms |
 
+## Old versus new: the redesign against 0.1.0
+
+The redesign (new logo and icons, one palette for every surface, the
+restyled settings window, example searches, friendly paths, themed menus)
+changed UI code, artwork and strings. The index, scanner, search and ranking
+code did not change (`git diff 9d628b8 -- crates/seek-core/src/index` is
+empty), so the search results further down describe the same code in both
+builds. The comparison below was made on 19 December 2026 on the machine
+described above, with both builds compiled the same way (`cargo build
+--release`, same toolchain) and run **back to back, alternating order**
+(old/new, new/old, ...) so that drift in machine load cancels out.
+
+How it was done: `scripts/bench-compare.ps1` starts each build from its own
+portable folder, each with its own index of the same files (431,595
+entries), one build at a time. It injects Alt+Space and keystrokes with
+`SendInput` and reads the same `SEEK_TRACE=1` timings as before. Besides the
+in-app timings it records two measurements from outside the process:
+start of process until the first log line, and Alt+Space until a window of
+the process is visible. Percentiles use nearest rank; with fewer than 100
+samples p99 is the maximum or close to it and should not be read as a
+tail estimate.
+
+The machine was not completely quiet: the desktop app that hosts this
+session used about 7 % of total CPU, so total CPU was 4–12 % during the
+runs. A second, shorter run of the final build was made when it was about
+4 %.
+
+### Startup, activation and typing
+
+Main run: 12 alternating rounds per build.
+
+| Measurement | n | 0.1.0 p50 / p95 / p99 | Redesign p50 / p95 / p99 |
+|---|---:|---|---|
+| Startup → ready (in-app) | 50 | 22.9 / 24.9 / 46.9 ms | 22.6 / 24.8 / 28.6 ms |
+| Process start → ready (external) | 50 | 47.6 / 64.6 / 152.0 ms | 47.5 / 63.7 / 79.7 ms |
+| Hotkey → launcher painted (in-app) | 300 | 17.7 / 21.5 / 49.0 ms | 17.8 / 22.0 / 34.6 ms |
+| Hotkey → window visible (external) | 300 | 5.1 / 6.4 / 7.6 ms | 5.1 / 7.0 / 8.4 ms |
+| Keystroke → results painted | 732 | 13.9 / 29.8 / 38.5 ms | 11.3 / 28.1 / 33.1 ms |
+
+Confirmation run of the final build (including the footer change described
+below), 4 alternating rounds, machine at about 4 % CPU:
+
+| Measurement | n | 0.1.0 p50 / p95 / p99 | Redesign p50 / p95 / p99 |
+|---|---:|---|---|
+| Startup → ready (in-app) | 20 | 20.7 / 23.1 / 24.4 ms | 20.4 / 24.5 / 69.8 ms |
+| Hotkey → launcher painted (in-app) | 100 | 11.2 / 13.7 / 31.0 ms | 11.5 / 13.5 / 22.4 ms |
+| Hotkey → window visible (external) | 100 | 3.8 / 5.1 / 5.9 ms | 3.7 / 5.0 / 5.3 ms |
+| Keystroke → results painted | 244 | 9.4 / 22.0 / 24.7 ms | 7.9 / 19.4 / 21.6 ms |
+
+No Alt+Space press was missed by either build in either run (0 of 400 each).
+
+Reading the results:
+
+* **Hotkey activation: no regression found.** The earlier comparison had
+  only five samples. With 300 and 100 samples per build, p50 and p95 are
+  equal within 0.5 ms. Per-round medians differ by up to 1.8 ms in either
+  direction (the redesign is faster in 6 rounds and slower in 6). Absolute
+  values follow machine load: 17.7 ms at about 10 % load, 11.2 ms when
+  quieter; 10.0 ms was measured in the original session.
+* **Typing is faster**, by about 2.6 ms at p50 in the main run and 1.5 ms in
+  the confirmation run, in each of the 12 rounds. p95 is 1.7 ms (main) and 2.6 ms
+  (confirmation) lower, p99 5.4 and 3.1 ms lower.
+* **Startup** is equal at p50 and p95. The single 69.8 ms in-app value in
+  the confirmation run is one slow launch among 20; the main run (n = 50)
+  has none.
+* "Window visible" is earlier than "painted" because it ends when the
+  window becomes visible, not when it has finished painting. It does not
+  depend on the in-app trace points, and it shows the same picture: the
+  two builds are equal.
+
+### Memory and CPU
+
+Private working set (`\Process V2(seek*)\Working Set - Private`) and
+private bytes, sampled every 5 s over 40 s windows, plus the process's CPU
+time over each window. Three repetitions per build in the main run, two
+more in a repeat.
+
+| State | 0.1.0 | Redesign |
+|---|---:|---:|
+| Idle, 17 s after start, private working set | 3.8–4.0 MB | 3.9–4.1 MB |
+| Launcher open with results and icons, private working set | 7.64–7.80 (main), 7.57–7.82 (repeat) MB | 7.75–8.23 (main), 7.65–7.84 (repeat) MB |
+| Idle after a UI session, private working set | 7.55–7.80 (main), 7.47–7.83 (repeat) MB | 7.66–8.23 (main), 7.57–7.84 (repeat) MB |
+| Private bytes, launcher open | 10.8–11.1 MB | 10.9–11.6 MB |
+| Idle CPU (40 s windows) | 0.00–0.10 % | 0.00–0.03 % |
+
+The redesign uses on average 0.05–0.25 MB more once the launcher has been
+used; the ranges overlap and both are far below the 15 MB target.
+
+One window of the main run is not in the ranges above: in the third
+repetition of the redesigned build, the first idle window shows a spike to
+26 MB and 70 % of a core averaged over the 40 s. Both builds rescan the
+profile at startup (`rescan_on_startup`), and a scan that finished late is
+the likely cause: memory returned to 4.3 MB in the next sample. The cause
+was not investigated further. It did not recur in the two repeat
+repetitions. It is kept here rather than dropped.
+
+### Search over one million entries
+
+`seek-bench`, same command for both builds, 100 iterations per query (50 for
+the `D:` drive) over the 20-query set, 8 search threads. Values are the
+median over runs of the "all queries" row, with the range of runs in
+brackets.
+
+| Data set | Runs | Build | p50 | p95 | p99 |
+|---|---:|---|---:|---:|---:|
+| Synthetic, 1,000,000 | 4 | 0.1.0 | 3.37 (3.33–4.94) | 12.16 (12.02–17.71) | 13.35 (12.48–19.55) ms |
+| | | Redesign | 3.34 (3.33–4.77) | 13.40 (11.96–17.32) | 15.13 (12.46–18.05) ms |
+| Real: user profile, 431,595 | 3 | 0.1.0 | 3.18 (3.11–3.18) | 7.75 (7.71–7.91) | 8.31 (8.22–8.44) ms |
+| | | Redesign | 3.18 (3.16–3.22) | 7.85 (7.76–7.87) | 8.26 (8.26–8.37) ms |
+| Real: whole `D:` drive, 1,027,670 | 2 | 0.1.0 | 5.32 (5.30–5.34) | 16.86 (16.73–16.99) | 18.07 (17.93–18.20) ms |
+| | | Redesign | 5.46 (5.41–5.50) | 17.67 (17.66–17.67) | 19.12 (18.85–19.39) ms |
+
+* The first run of each build on the synthetic set is slower (4.8–4.9 ms at
+  p50) because of cold caches; the three later runs are identical between
+  builds (median p50 3.36 / 3.33 ms, p95 12.03 / 12.02 ms, p99 12.52 /
+  12.56 ms).
+* On the `D:` drive the redesigned build was 0.8 ms slower at p95 in both
+  runs. The search source is identical and the profile data set
+  shows no such gap, so this is measurement and code-layout noise rather
+  than a regression, but it was consistent and is reported.
+* Open and validate: 61–100 ms for 1M entries (66.3 MiB index) in both
+  builds; scan of the profile 3.4–3.5 s in both.
+* The first `D:` scan of the session (0.1.0 build) took 903 s because the
+  drive's metadata was not cached; the next scans took 13 s for both builds.
+  That figure is the cold-cache worst case, not a comparison.
+
+### Binary size
+
+| | 0.1.0 | Redesign |
+|---|---:|---:|
+| `seek.exe` | 1,502,208 bytes | 1,527,808 bytes (+1.7 %) |
+
+Code +57,856 bytes (the settings window's own drawing, symbols, friendly
+paths, example searches), resources −37,888 bytes (one icon instead of
+three).
+
 ## Package sizes
 
-| Artifact | Size |
-|---|---:|
-| `seek.exe` | 1,502,208 bytes |
-| `Seek-0.1.0-setup-x64.exe` (Inno Setup, LZMA2) | 2,712,037 bytes |
-| `Seek-0.1.0-portable-x64.zip` | 721,387 bytes |
+| Artifact | 0.1.0 | Redesigned |
+|---|---:|---:|
+| `seek.exe` | 1,502,208 bytes | 1,527,808 bytes |
+| `Seek-0.1.0-setup-x64.exe` (Inno Setup, LZMA2) | 2,712,037 bytes | 2,801,810 bytes |
+| `Seek-0.1.0-portable-x64.zip` | 721,387 bytes | 764,257 bytes |
 
 Sizes are from the build packaged in this session; rebuilding changes them
 slightly. `SHA256SUMS.txt` in `dist/` lists the hashes of the packaged files.

@@ -11,7 +11,7 @@ optional desktop widget over one engine that searches apps, files and
 folders, Windows settings, a calculator and the web. It is a single 1.5 MB
 executable with two dependencies (`windows-sys`, `memchr`), no network code,
 and no administrator rights. Every performance target that was measured is
-met; cold start after a reboot was not measured. 112 automated tests pass
+met; cold start after a reboot was not measured. 119 automated tests pass
 with zero lint warnings. Several UI behaviours (high DPI, multiple monitors,
 screen readers, IME) are implemented against documented APIs but were not
 verifiable on the development machine.
@@ -32,8 +32,8 @@ verifiable on the development machine.
 | Packaging | per-user Inno Setup installer, portable ZIP, SHA-256 sums, signing hooks |
 | Repository | README, licences, notices, contributing, security policy, changelog, 8 docs, CI and packaging workflows, issue/PR templates |
 
-Code: `seek-core` 11,004 lines (27 files) + 526 lines of integration tests;
-`seek` app 6,896 lines (15 files); `icongen` 382 lines.
+Code: `seek-core` 11,114 lines (27 files) + 526 lines of integration tests;
+`seek` app 8,220 lines (16 files); `icongen` 780 lines (2 files).
 
 ## 3. Architecture
 
@@ -49,7 +49,8 @@ Details and rejected alternatives: [ARCHITECTURE.md](ARCHITECTURE.md).
 [STATUS.md](STATUS.md) lists every feature as automated-tested, checked
 live, measured, or unverified. Live checks in this session included: launcher
 and results with icons, light and dark themes, actions, settings pages,
-widget with dropdown, MSAA names and roles, hotkey-conflict reporting,
+widget with dropdown in both themes, about 25 launcher states in light and
+dark (text size, density, width, actions, context menu), MSAA names and roles, hotkey-conflict reporting,
 clear-history confirmation, protected credential files absent from results,
 silent install, run, uninstall and cleanup.
 
@@ -57,20 +58,25 @@ silent install, run, uninstall and cleanup.
 
 | Target | Result |
 |---|---|
-| Idle private working set < 15 MB | 4.1 MB (7.6 MB after UI use) |
-| Launcher visible < 25 MB | 7.75 MB |
-| Idle CPU ≈ 0 | 0.04–0.06 % of one core |
+| Idle private working set < 15 MB | 3.9 MB (7.7 MB after UI use) |
+| Launcher visible < 25 MB | 7.8 MB |
+| Idle CPU ≈ 0 | 0.00–0.06 % of one core |
 | Idle network = 0 | no sockets |
-| Activation < 50 ms p95 | 15.5 ms p95 |
-| Cold start < 150 ms | 24–31 ms warm; true cold start not measured |
-| Query < 20 ms p95 | 16.49 ms p95 on 1,008,412 real entries |
-| Keystroke → result < 50 ms p95 | 17.5 ms p95 |
-| Executable < 10 MB | 1.50 MB |
+| Activation < 50 ms p95 | 13.5 ms p95 (22.0 ms under 10 % background load) |
+| Cold start < 150 ms | 23 ms p50 warm; true cold start not measured |
+| Query < 20 ms p95 | 17.7 ms p95 on 1,027,670 real entries; 12.0 ms on 1M synthetic |
+| Keystroke → result < 50 ms p95 | 19.4 ms p95 (28.1 ms under load) |
+| Executable < 10 MB | 1.53 MB |
 
 The largest optimisation this session was an exact prefilter for the typo
 pass plus a branch-free matcher: real 1M-entry p50 fell from 20.4 to 5.3 ms
 and p95 from 24.0 to 16.5 ms. Method and raw tables:
 [BENCHMARKS.md](BENCHMARKS.md).
+
+The redesign was compared with 0.1.0 under identical conditions (alternating
+runs, 50–732 samples per measurement): startup, activation, memory and
+search are equal within noise and typing is about 2 ms faster; see the
+comparison there.
 
 ## 6. Security and privacy
 
@@ -99,11 +105,12 @@ and exits. Unverified: sleep/resume, display changes, Explorer restarts.
 
 ## 9. Testing
 
-112 tests: 94 `seek-core` unit tests (including a randomized
+119 tests: 95 `seek-core` unit tests (including a randomized
 soundness test of the typo prefilter over 80,000 cases and the matcher
 against a naive reference), 9 ranking tests on a realistic fixture, 4
-end-to-end engine tests on real temporary folders, 3 app tests (palette
-contrast), 2 icon-tool tests. Not present: UI automation tests and a fuzzing
+end-to-end engine tests on real temporary folders, 6 app tests (palette
+contrast for every theme and accent, friendly paths), 5 icon-tool tests
+(logo background removal, rendering coverage, ICO layout). Not present: UI automation tests and a fuzzing
 harness (the parsers have randomized and malformed-input unit tests instead).
 
 ## 10. Packaging and release readiness
@@ -133,9 +140,9 @@ above; anything unverified counts against them.
 | Security and privacy | 88 | no network, least privilege, protected locations, validated inputs; list-based protection and unsigned binaries remain |
 | Reliability | 78 | recovery paths tested; power, display and Explorer events unverified |
 | Accessibility | 65 | keyboard and MSAA verified; no screen-reader, high-contrast or IME pass |
-| Visual design and UX | 78 | polished launcher and widget in both themes; settings window light-only; no motion |
+| Visual design and UX | 86 | one design across launcher, widget, settings and menus in light, dark and high contrast; example searches for first use; message boxes stay light; no motion |
 | Code quality | 88 | two dependencies, zero lint warnings, documented `unsafe`, consistent formatting |
-| Tests | 76 | 112 tests incl. randomized soundness; no UI automation or fuzzing |
+| Tests | 76 | 119 tests incl. randomized soundness; no UI automation or fuzzing |
 | Documentation | 88 | user, build, architecture, threat model, benchmarks, status, troubleshooting, contributing |
 | Release readiness | 62 | installer verified; unsigned; CI never run |
 | **Overall** | **80** | |

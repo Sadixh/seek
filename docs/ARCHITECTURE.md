@@ -40,7 +40,8 @@ Measured idle cost: 0.06 % of one core and 4.1 MB private working set
   desktop widget, settings window, tray, global hotkey, shell integration
   (apps, icons, launching), accessibility hooks and resources.
 * `tools/icongen` — reproducible generator for the icon and installer
-  artwork (`assets/`).
+  artwork (`assets/`), driven by `scripts/brand.ps1` from the logo in
+  `assets/brand/`.
 
 Dependencies are deliberately minimal: `windows-sys` (Microsoft's raw Win32
 bindings) and `memchr` (SIMD substring search). Everything else — settings
@@ -76,9 +77,30 @@ How it works:
   coverage rasterizer; text is GDI ClearType; icons are alpha-composited.
 * High-contrast mode switches every colour to system colours and draws
   borders instead of shadows.
-* Windows 11 rounded corners, border colour and dark title bars come from
-  documented DWM attributes. Per-Monitor V2 DPI awareness is declared in the
-  manifest; every size is in device-independent pixels.
+* Windows 11 rounded corners, border colour, caption colour and dark title
+  bars come from documented DWM attributes. Per-Monitor V2 DPI awareness is
+  declared in the manifest; every size is in device-independent pixels.
+* One palette (`theme.rs`) drives every surface: launcher, widget, settings
+  and the key hints, in light, dark and high contrast. The accent defaults to
+  the logo's blue; the Windows accent or a custom colour can replace it, and
+  every combination is checked against WCAG contrast ratios in a unit test.
+* The settings window keeps real Win32 controls so that Tab order, access
+  keys, screen readers and high contrast behave as in any Windows dialog
+  (`IsDialogMessage`). Only their painting is Seek's: check boxes become
+  full-row switches and push buttons are restyled through the common
+  controls' `NM_CUSTOMDRAW` notification; drop-downs are owner-drawn
+  `COMBOBOX`es whose closed state is painted by a subclass; text fields are
+  borderless `EDIT`s inside a frame painted by the page; the page scrolls
+  with `ScrollWindowEx` and a thin overlay scroll thumb.
+* Popup menus (tray, right-click) follow the theme through uxtheme's
+  app-mode export (`SetPreferredAppMode`, ordinal 135, and `FlushMenuThemes`,
+  136). This is the one undocumented call in Seek, used by Windows' own apps
+  for the same purpose. It is only attempted on Windows 10 1903 (build
+  18362) or later, it affects only this process, and if the export is
+  missing menus simply keep the system style.
+* Symbols (chevrons, Enter, pin, the settings page icons) are drawn from
+  signed-distance shapes in `seek-core/src/art.rs`; the logo is the
+  application icon resource, loaded at the exact pixel size needed.
 
 The desktop widget is a normal top-level tool window (`WS_EX_NOACTIVATE`
 until clicked). It stays visible after *Show desktop* by re-asserting its

@@ -28,9 +28,20 @@ First version.
 - Protected locations: credential stores, browser password and cookie
   databases and SSH keys are never indexed.
 - Native settings window with eight pages; changes apply immediately.
-- Light, dark and high-contrast themes; accent colour; text size; density.
+- Seek logo as the application, tray, installer and Start menu icon.
+- One visual design across the launcher, widget and settings: Seek blue
+  accent (or the Windows accent, or a custom colour), soft selection,
+  friendly folder paths (“Documents › Tax”), key hints in the footer, example
+  searches before the first query (the footer shows a key hint on every kind of
+  row), and a settings window drawn in the same
+  style with switches, drop-downs and fields that keep native keyboard and
+  screen-reader behaviour.
+- Light, dark and high-contrast themes throughout, including popup menus;
+  text size; density.
 - Accessibility: keyboard operation throughout, accessible names, screen
   reader announcements for results.
 - Translation infrastructure with an English template.
 - Per-user installer (Inno Setup), portable ZIP, SHA-256 checksums.
-- Benchmark tool (`seek-bench`) and documented measurements.
+- Benchmark tool (`seek-bench`), a side-by-side comparison script for two
+  builds (`scripts/bench-compare.ps1`) and documented measurements, including
+  the redesign against the first build.
