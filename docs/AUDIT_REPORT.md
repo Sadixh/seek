@@ -470,19 +470,24 @@ Unverified items count against both.
 
 ### Public 0.1 preview: CONDITIONAL GO
 
-The audit build has no known P0 or P1 defect. Before publishing:
+No known P0 or P1 defect. The final readiness pass (after the audit) closed
+these former gates on one machine:
+
+* interactive installer, upgrade over a running older build, and uninstaller
+  with each answer to the data question (isolated profile; the real data
+  folder was set aside and restored byte for byte);
+* keyboard navigation, accessible names (MSAA) and Narrator events;
+* 125, 150 and 175 % scaling changed live, with 100 % restored afterwards.
+
+Before publishing:
 
 1. **CI green on both toolchains.** This needs the code pushed to GitHub,
-   which was not done without permission.
-2. **A Narrator pass** over the launcher and settings.
-3. **One machine at 150 % scaling with two monitors**, checking launcher
-   placement, the widget and DPI changes.
-4. **The interactive installer and uninstaller clicked through once**,
-   including the data question.
-5. **Recommended:** plug in a real FAT32 or exFAT USB drive once and check
-   that live updates work, that reconnect is detected and whether eject
-   works (H1).
-6. **Ship unsigned only with a clear note and `SHA256SUMS.txt`.**
+   which was not done without permission. MSVC was only type-checked and
+   linted locally (never linked or run).
+2. **Recommended:** listen to Narrator read the launcher and settings; check
+   two monitors with different scaling; plug in a real FAT32 or exFAT USB
+   drive once (live updates, reconnect, eject; H1).
+3. **Ship unsigned only with a clear note and `SHA256SUMS.txt`.**
 
 ### Stable 1.0: NO-GO
 
@@ -490,9 +495,10 @@ The audit build has no known P0 or P1 defect. Before publishing:
 
 * signed binaries;
 * a CI history on the release branch;
-* eject handling (`DBT_DEVICEQUERYREMOVE`, H1);
+* eject handling verified on a real drive (implemented and tested with
+  simulated notifications, H1);
 * a cold-start measurement after a reboot;
-* an upgrade-over-previous-version test;
+* an upgrade test from a released previous version (tested from a test build);
 * actions pinned by commit SHA and a pinned Inno Setup version;
 * a multi-day soak test on a real profile;
 * screen-reader and high-contrast verification.

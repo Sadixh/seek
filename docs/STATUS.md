@@ -30,7 +30,8 @@ the development machine · **M** = measured (see
 | Text size 80 % and 150 %, compact density, narrow width (480 px), fewer results, Windows accent | L |
 | Footer shows a key hint on every row type (Esc Close on rows without secondary keys) | L |
 | High-contrast mode | — |
-| Display scaling 125–200 %, moving between monitors with different DPI | — (test display ran at 100 %) |
+| Display scaling 125, 150 and 175 %, changed while Seek was running (launcher, widget, settings re-layout, no clipping, crisp text) | L (one display; 100 % restored afterwards) |
+| Moving between monitors with different DPI | — (one monitor available) |
 | IME input (Chinese/Japanese/Korean) | — (standard `EDIT` control; not tried) |
 
 ### Desktop widget
@@ -89,7 +90,7 @@ the development machine · **M** = measured (see
 | Sleep/resume (missing roots re-checked on resume), display changes, Explorer restart (`TaskbarCreated`) | — |
 | Session end saves and exits | — |
 | Accessible names and roles (MSAA): search box, results, list items, settings controls | L |
-| Screen reader (Narrator, NVDA) | — |
+| Screen reader speech (Narrator, NVDA) | — (names and events verified; speech not listened to) |
 
 ### Settings window
 
@@ -99,22 +100,24 @@ the development machine · **M** = measured (see
 | Hotkey capture | — |
 | Folder pickers, validation messages | — |
 | Light and dark settings window (switches, drop-downs, fields, lists, scrolling) | L |
-| Keyboard navigation and screen-reader names after the restyle | — (controls are the same Win32 controls as before; not re-checked with Narrator) |
+| Keyboard navigation: Tab order, section list, wrap-around, Esc (messages posted to Seek's own windows) | L |
+| Accessible names, roles and states read through MSAA (launcher edit and results, settings sections, check boxes, combo boxes) | L |
+| Narrator running while the launcher is driven: focus and selection events carry the row names | L (events observed; spoken output not heard) |
 
 ### Packaging
 
 | Item | Status |
 |---|---|
-| Installer: per-user, no admin, Start menu shortcut, uninstall entry | L (silent install) |
+| Installer: per-user, no admin, Start menu shortcut, uninstall entry | L (silent and interactive install) |
 | Uninstall removes files, shortcut, Run value, uninstall entry; stops Seek | L (silent uninstall) |
-| Uninstall asks about deleting data | — (silent mode skips the question by design) |
-| Interactive wizard pages and branding | — |
-| Upgrade over an older version | — (no older version exists) |
+| Uninstall asks about deleting data (default No; Yes deletes, No keeps; silent keeps) | L (all three answered in an isolated profile) |
+| Interactive wizard pages (destination, tasks, ready, finish with *Start Seek now*) | L |
+| Upgrade over an older version | L (0.1.0 installed, then a 0.1.1 test build installed over the running app: Seek closed, files replaced, version updated, settings and autostart kept; no released older version exists) |
 | Portable ZIP with `seek.portable` | L (portable mode used for all live tests) |
-| SHA-256 checksums | L |
+| SHA-256 checksums (`SHA256SUMS.txt`, LF line endings, `sha256sum -c` and `Get-FileHash` agree) | L |
 | Code signing | prepared, **not signed** |
 | CI workflows | written, **never run** |
-| MSVC toolchain build | — (GNU toolchain used; MSVC path built only in CI) |
+| MSVC toolchain | Clippy on `x86_64-pc-windows-msvc` is clean (type-check only). Link, tests and run: — (no Visual Studio Build Tools here; only in CI) |
 
 ## Performance targets
 
@@ -124,6 +127,11 @@ identical, alternating conditions (startup, hotkey activation, typing, memory,
 idle CPU, search over 1M entries): equal within noise, typing about 2 ms
 faster. The earlier open question on hotkey activation is closed (300 and 100
 samples per build, p50 and p95 equal). See [BENCHMARKS.md](BENCHMARKS.md).
+After the safe-removal and accessibility changes, a targeted re-check found
+search over 1M entries at p50 3.49 ms / p95 12.49 ms (baseline 3.3–3.5 /
+11.5–15.6), idle private bytes 5.3 MB, 0 ms idle CPU over 40 s, and 34 µs of
+CPU per create/delete cycle in an indexed folder (single run on a real
+profile; the earlier synthetic tree gave 23 µs, the pre-audit watcher 147 µs).
 
 ## Known limitations
 
@@ -144,8 +152,9 @@ samples per build, p50 and p95 equal). See [BENCHMARKS.md](BENCHMARKS.md).
    results when `AppData` is indexed. It is hidden, and skipped, on standard
    Windows profiles.
 7. Translations: infrastructure only; no language besides English yet.
-8. Single-monitor, 100 % scaling test machine: multi-monitor and high-DPI
-   behaviour is implemented to the documented APIs but unverified.
+8. One monitor on the test machine: moving the launcher or widget between
+   monitors with different scaling is implemented to the documented APIs but
+   unverified. Scaling changes on one monitor were tested (125, 150, 175 %).
 
 ## Quality gates
 
@@ -153,24 +162,26 @@ samples per build, p50 and p95 equal). See [BENCHMARKS.md](BENCHMARKS.md).
 |---|---|
 | Builds without warnings (`clippy --all-targets`) | pass (0 warnings) |
 | Formatting (`cargo fmt --check`) | pass |
-| Tests | pass: 135 tests (104 unit, 9 relevance, 8 engine, 1 model-based, 8 app, 5 icon tool), debug and release |
+| Tests | pass: 146 tests (114 unit, 9 relevance, 8 engine, 1 model-based, 9 app, 5 icon tool), debug and release |
 | Performance targets | pass, except cold start not verified; audit fixes measured against the redesign commit: no regression beyond noise |
 | Security review (threat model, protected locations, no network) | pass, with open risks listed in the threat model |
 | Live UI verification | partial (see tables above) |
-| Accessibility with a real screen reader | not done |
-| Packaging | installer and ZIP built and install/uninstall verified; unsigned |
+| Accessibility with a real screen reader | names, roles, states and events verified; spoken output not listened to |
+| Packaging | installer and ZIP built; interactive install, upgrade, uninstall, silent mode and portable run verified; unsigned |
 | CI | not run (workflows now use `--locked` and also trigger on `master`) |
 
-**Verdict: CONDITIONAL GO** for a public 0.1 preview (unchanged by the
-audit, which found and fixed two crashes and two privacy defects; see
-[AUDIT_REPORT.md](AUDIT_REPORT.md)), after:
+**Verdict: CONDITIONAL GO** for a public 0.1 preview. The final
+readiness pass found and fixed two defects (the screen-reader text repeated
+the kind of a result, for example "Application, Application"; and
+`SHA256SUMS.txt` had Windows line endings, so `sha256sum -c` failed). No known
+release-blocking defect remains. Still open before publishing:
 
-1. CI runs green on both toolchains;
-2. a manual pass on a second machine at 150 % scaling with two monitors
-   (launcher placement, widget, DPI switching);
-3. a Narrator pass over the launcher and settings;
-4. the interactive installer and uninstaller (data-removal question)
-   are clicked through once.
+1. CI runs green on both toolchains. It needs the code pushed, which has not
+   been done, and it is the only gate that blocks the release. MSVC has only
+   been type-checked and linted here, never linked or run.
+2. Recommended, not blocking: listen to Narrator read the launcher and
+   settings, check two monitors with different scaling, and eject a real USB
+   drive (all three are unverified here).
 
 **NO-GO** for a "1.0" or "stable" label until those are done and the
 binaries are signed.

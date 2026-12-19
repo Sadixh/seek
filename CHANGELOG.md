@@ -31,6 +31,13 @@ First version.
   known-folder path.
 - `docs/BUILDING.md` text restored; CI and packaging use `--locked`.
 
+### Fixed in the final readiness pass
+
+- Screen readers no longer hear the result kind twice for apps ("Notepad++,
+  Application, Application").
+- `SHA256SUMS.txt` is written with LF line endings so `sha256sum -c` works on
+  Linux, macOS and Git Bash.
+
 ### Changed
 
 - Safe removal of indexed drives: Seek now closes its watch on a drive as

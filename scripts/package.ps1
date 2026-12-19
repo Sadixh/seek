@@ -67,5 +67,6 @@ if ($iscc) {
 $sums = Get-ChildItem $dist -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object Name | ForEach-Object {
     "{0}  {1}" -f (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower(), $_.Name
 }
-$sums | Set-Content -Path (Join-Path $dist "SHA256SUMS.txt") -Encoding ascii
+# LF-only, no BOM: `sha256sum -c` on Linux, macOS and Git Bash rejects CRLF.
+[IO.File]::WriteAllText((Join-Path $dist "SHA256SUMS.txt"), (($sums -join "`n") + "`n"), [Text.Encoding]::ASCII)
 Get-ChildItem $dist -File | Select-Object Name, Length | Format-Table -AutoSize

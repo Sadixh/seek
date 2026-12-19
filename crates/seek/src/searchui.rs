@@ -972,8 +972,15 @@ pub fn kind_label(it: &Item) -> &'static str {
 }
 
 fn accessible_name(it: &Item) -> String {
-    let k = kind_label(it);
-    match (k.is_empty(), it.subtitle.is_empty()) {
+    name_with_kind(it, kind_label(it))
+}
+
+/// Title, kind and subtitle, in the order a screen reader should say them.
+/// A subtitle that only repeats the kind ("Application, Application") is left
+/// out.
+fn name_with_kind(it: &Item, k: &str) -> String {
+    let repeats = !k.is_empty() && it.subtitle.eq_ignore_ascii_case(k);
+    match (k.is_empty(), it.subtitle.is_empty() || repeats) {
         (true, true) => it.title.clone(),
         (true, false) => format!("{}, {}", it.title, it.subtitle),
         (false, true) => format!("{}, {k}", it.title),
@@ -1188,4 +1195,23 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     let _ = ScreenToClient;
     // SAFETY: default processing.
     unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(title: &str, subtitle: &str) -> Item {
+        Item::new(ItemKind::App, title, subtitle, "k".into(), Action::Copy(String::new()), IconKey::App(String::new()), 0)
+    }
+
+    #[test]
+    fn accessible_names_do_not_repeat_the_kind() {
+        assert_eq!(name_with_kind(&item("Notepad++", "Application"), "Application"), "Notepad++, Application");
+        assert_eq!(name_with_kind(&item("Notepad++", "application"), "Application"), "Notepad++, Application");
+        assert_eq!(name_with_kind(&item("a.txt", "C:\\Work"), "File"), "a.txt, File, C:\\Work");
+        assert_eq!(name_with_kind(&item("Bluetooth", ""), "Setting"), "Bluetooth, Setting");
+        assert_eq!(name_with_kind(&item("2 + 2", "4"), ""), "2 + 2, 4");
+        assert_eq!(name_with_kind(&item("Seek", ""), ""), "Seek");
+    }
 }

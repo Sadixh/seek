@@ -36,6 +36,8 @@ Every release lists SHA-256 hashes in `SHA256SUMS.txt`:
 Get-FileHash .\Seek-0.1.0-setup-x64.exe -Algorithm SHA256
 ```
 
+On Linux, macOS or Git Bash, `sha256sum -c SHA256SUMS.txt` checks all files.
+
 Release binaries are currently **not code-signed**. Signing support is
 prepared in the build scripts and will be used once a certificate is
 available; until then no artifact is described as signed.
