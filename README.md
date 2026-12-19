@@ -64,6 +64,24 @@ were looking for. It can also sit on your desktop as a small search bar.
 | <kbd>Alt</kbd>+<kbd>1</kbd>…<kbd>9</kbd> | open result 1–9 |
 | <kbd>Esc</kbd> | back / close |
 
+## Status: public preview
+
+Seek 0.1 is a preview. It passes its automated tests and has been tried by
+hand on one Windows 11 machine with one monitor, but some things have **not**
+been verified yet:
+
+- The executables are **not code-signed**; SmartScreen may warn.
+- Ejecting a real USB drive while Seek indexes it is tested only with
+  simulated notifications.
+- Two monitors with different display scaling, and high-contrast mode, have
+  not been tried.
+- Narrator's accessible names and events are verified; what it says aloud
+  has not been listened to.
+- The MSVC build is type-checked locally; it is linked and run only in CI.
+
+The full list is in [docs/STATUS.md](docs/STATUS.md). Please report problems
+in the issue tracker.
+
 ## Install
 
 - **Installer:** run `Seek-<version>-setup-x64.exe`. It installs for your
@@ -87,7 +105,7 @@ browser data. See [SECURITY.md](SECURITY.md) and
 ## Documentation
 
 - [User guide](docs/USER_GUIDE.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
-- [Architecture](docs/ARCHITECTURE.md) · [Benchmarks](docs/BENCHMARKS.md) · [Building](docs/BUILDING.md)
+- [Architecture](docs/ARCHITECTURE.md) · [Benchmarks](docs/BENCHMARKS.md) · [Building](docs/BUILDING.md) · [Releasing](docs/RELEASING.md)
 - [Project status](docs/STATUS.md) · [Engineering report](docs/ENGINEERING_REPORT.md) · [Release audit](docs/AUDIT_REPORT.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
 ## License

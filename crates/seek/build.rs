@@ -88,11 +88,11 @@ fn version_resource(version: &str) -> Vec<u8> {
     }
     let file_version = format!("{a}.{b}.{c}.0");
     let strings = [
-        ("CompanyName", "Seek contributors"),
+        ("CompanyName", "sadixh"),
         ("FileDescription", "Seek"),
         ("FileVersion", file_version.as_str()),
         ("InternalName", "seek"),
-        ("LegalCopyright", "Copyright (c) 2026 Seek contributors. MIT OR Apache-2.0."),
+        ("LegalCopyright", "Copyright (c) 2026 sadixh. MIT OR Apache-2.0."),
         ("OriginalFilename", "seek.exe"),
         ("ProductName", "Seek"),
         ("ProductVersion", version),

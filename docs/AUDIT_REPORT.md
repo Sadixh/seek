@@ -9,8 +9,8 @@ reproduced).
 All tests ran on the development machine (Intel Core i5-9300H, 4 cores and 8
 threads, Windows 11 build 26300, one 1080p display at 100 %). No real user
 data, credentials or Seek configuration were read or changed. Live checks
-used isolated portable copies (`seek.portable`) on synthetic trees under
-`D:\rust\tmp`. Input went only to Seek's own windows as posted messages,
+used isolated portable copies (`seek.portable`) on synthetic trees in a
+scratch folder. Input went only to Seek's own windows as posted messages,
 never as global keystrokes. Nothing was pushed, published, installed, signed
 or elevated, and the machine was not rebooted.
 
