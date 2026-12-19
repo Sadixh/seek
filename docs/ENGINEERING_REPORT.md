@@ -1,6 +1,11 @@
 # Seek 0.1.0 — engineering report
 
-18 December 2026. Evidence for every figure is in the linked documents;
+18 December 2026. *Update, 19 December 2026:* the independent release
+audit in [AUDIT_REPORT.md](AUDIT_REPORT.md) supersedes the test counts,
+reliability notes and scores below where they differ (135 tests; two
+crashes and two privacy defects fixed; drive reconnect now handled).
+
+Evidence for every figure is in the linked documents;
 measurements come from one development machine (i5-9300H laptop, Windows 11,
 one 1080p display at 100 %).
 

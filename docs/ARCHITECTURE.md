@@ -128,7 +128,9 @@ other users' file names).
   root is on a drive with seek penalty.
 * Reparse points (junctions, symbolic links) are recorded but not followed by
   default; following is optional and cycle-safe (volume serial + file ID set).
-* Cloud placeholders are indexed by name only and never read.
+* Cloud placeholders are indexed by name only and never read; content search
+  skips files marked offline or recall-on-access, so it never starts a
+  download.
 * Hidden and system entries are skipped unless enabled in Settings.
 * **Protected locations** (`seek-core/src/protect.rs`) are never indexed,
   listed or read, whatever the settings say: Windows credential stores and
@@ -170,17 +172,37 @@ protected-locations list) is discarded the same way.
 ### 4.3 Keeping it current
 
 * **While running:** `ReadDirectoryChangesExW` (extended information, so no
-  extra `stat` calls) on each root with an I/O completion port. New folders
-  are scanned as subtrees and grafted in. A kernel-buffer overflow triggers a
-  full rescan.
+  extra `stat` calls) on each root with an I/O completion port. The extended
+  call is documented for NTFS only; where a volume refuses it (FAT32, exFAT,
+  some network shares) that root falls back to `ReadDirectoryChangesW` for
+  good. After a small batch the watcher waits 25 ms before re-arming, so
+  bursts of changes arrive as one batch (the kernel keeps recording on the
+  open handle meanwhile); large batches and overflows re-arm at once. New
+  folders are scanned as subtrees and grafted in. A kernel-buffer overflow
+  triggers a full rescan, also when it happens during a scan.
+* **Watcher → indexer** uses a bounded queue (1,024 batches in flight). The
+  watcher never blocks on it: when it is full, the batch is dropped and one
+  rescan is scheduled, the same recovery as a kernel overflow. Batches from a
+  watcher that has since been replaced (settings change, pause) are ignored.
+* Folders declined as hidden or system are remembered for 30 seconds, so
+  churn inside them (for example browser caches under `AppData`) costs no
+  `stat` per event.
 * **At startup:** the previous index is served immediately. With *Rescan at
   startup* on (the default), a background scan builds a fresh segment; if its
   content is identical to the stored one nothing is written, otherwise a new
   generation replaces it. Events that arrive during a scan are recorded and
   replayed onto the new segment.
 * **Unavailable roots** (a disconnected drive) are reported on the Indexing
-  page. Their entries stay until the next scan; there is no device-arrival
-  trigger yet, so *Rebuild* or the next start picks the drive up again.
+  page. Their entries stay until the next scan. When a volume arrives
+  (`WM_DEVICECHANGE` / `DBT_DEVICEARRIVAL`) or the PC resumes from sleep,
+  Seek checks the missing roots again; those that are back get a watcher and
+  a rescan.
+* **After a settings change** the existing index is still served while the
+  new scan runs, but results are filtered by the new roots, exclusions and
+  hidden/system options, so a newly excluded folder disappears at once. The
+  delta is compacted under the configuration the index was built with, so an
+  exit before the rescan finishes cannot store excluded entries under the new
+  configuration.
 
 ### 4.4 Searching
 
@@ -253,8 +275,9 @@ result runs it, and *Run as administrator* goes through the normal UAC prompt.
 
 All per-user data lives in `%LOCALAPPDATA%\Seek` (or `.\data` beside the
 executable when a `seek.portable` file is present): `settings.ini`,
-`index.*.seek`, `apps.cache`, `usage.tsv`, `pins.tsv` and, only with
-`SEEK_TRACE=1`, `seek.log`. Writes are atomic (temporary file, flush,
+`index.*.seek`, `apps.cache`, `usage.tsv`, `pins.tsv` and `seek.log`
+(rare errors such as a failed hotkey registration or settings save; timing
+and indexing traces only with `SEEK_TRACE=1`; rotated at 1 MiB). Writes are atomic (temporary file, flush,
 replace). Settings are parsed by a strict, line-based reader with size limits:
 unknown keys are ignored, invalid values fall back to defaults, and nothing in
 the file is executed or expanded.

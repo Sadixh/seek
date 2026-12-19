@@ -8,6 +8,29 @@ All notable changes are listed here. The format follows
 
 First version.
 
+### Fixed during the release audit
+
+- A `date:` filter ending in a non-ASCII letter (`date:həftə`) crashed the
+  search thread, after which no query showed results until restart.
+- Adding an exclusion or removing a folder left its files in results until
+  the rescan finished; quitting before then could keep them in the index.
+- Search inside files opened cloud placeholders, which could start
+  downloads.
+- The watcher could deadlock the indexer when its queue filled while
+  settings changed; overflows during a scan were ignored; FAT32 and exFAT
+  drives got no live updates (the extended API is NTFS-only).
+- An index file crafted with valid checksums could panic the indexer at
+  startup instead of being rebuilt.
+- Panics are now logged (thread and source location only) in `seek.log`.
+- Reconnected drives and wake from sleep now re-check missing folders.
+- Much lower CPU per file event under churn (coalescing, and no repeated
+  `stat` inside hidden folders).
+- A folder with a custom `desktop.ini` icon no longer changes the icon
+  shown for every folder.
+- *Run as administrator* works for desktop apps whose launch name is a
+  known-folder path.
+- `docs/BUILDING.md` text restored; CI and packaging use `--locked`.
+
 ### Added
 
 - Global launcher (<kbd>Alt</kbd>+<kbd>Space</kbd>, configurable, with

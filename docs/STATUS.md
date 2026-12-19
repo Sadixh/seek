@@ -1,8 +1,9 @@
 # Development status — Seek 0.1.0
 
-Last updated: 19 December 2026. This page separates what was **verified**
-(and how) from what is only **implemented**, and lists known gaps. Nothing
-here is claimed as tested unless it was.
+Last updated: 19 December 2026, after the release-readiness audit
+([AUDIT_REPORT.md](AUDIT_REPORT.md)). This page separates what was
+**verified** (and how) from what is only **implemented**, and lists known
+gaps. Nothing here is claimed as tested unless it was.
 
 Legend: **A** = automated test · **L** = checked live in the running app on
 the development machine · **M** = measured (see
@@ -53,26 +54,29 @@ the development machine · **M** = measured (see
 | Windows settings pages (69) | A |
 | Calculator and unit conversion | A |
 | Web search rows; nothing sent until chosen | A |
-| Query language and error messages | A |
+| Query language and error messages | A (incl. 20,000 random queries: no panic) |
 | Unicode folding (Azerbaijani, Turkish, Cyrillic, Greek) | A |
 | Typo tolerance; prefilter never drops a real match | A (randomized, 80,000 cases) |
 | Deterministic ranking; history capped below text relevance | A |
 | Natural order for equal-score results | A |
 | Multi-word queries for apps, settings, commands (`rebuild index`) | A |
 | History, pins, remove from history, clear history (with confirmation) | A, L (confirmation) |
-| Search inside files: off by default, bounded | A |
+| Search inside files: off by default, bounded; cloud placeholders (offline / recall-on-access) skipped | A |
 
 ### Index
 
 | Item | Status |
 |---|---|
 | Initial scan, persistence, incremental updates, restart | A, L, M |
-| Corrupt index detected and rebuilt | A |
-| Config changes (roots, exclusions, protected list) force a rebuild | L (protected-list change) |
+| Incremental index equals a full rebuild after random create/delete/rename/move sequences | A (model-based, 5 seeds × 600 steps) |
+| Corrupt index detected and rebuilt | A (every byte flip; 20,000 crafted files with valid checksums per run); L (crafted file rejected and rebuilt) |
+| Config changes (roots, exclusions, protected list) force a rebuild | L (protected-list change); A |
+| New exclusions hide results before the rescan finishes; exit before it never stores excluded entries | A |
 | Pause, resume, rebuild | — in the UI; commands exist |
 | Protected locations never indexed (incl. embedded-browser `Login Data`) | A, L |
-| Watcher overflow → rescan | — (code path not triggered in tests) |
-| Disconnected drives | reported; no automatic rescan on reconnect (gap) |
+| Watcher overflow → rescan | — (kernel overflow not triggered in tests); the bounded-queue drop path that shares the recovery is A |
+| Watcher on volumes without `ReadDirectoryChangesExW` (FAT32, exFAT) | A (simulated refusal; no real FAT volume tested) |
+| Disconnected drives | reported; re-checked on device arrival and on resume: A (engine), L (simulated `WM_DEVICECHANGE` to the portable build); a real USB plug-in not tested |
 
 ### Windows integration
 
@@ -81,7 +85,7 @@ the development machine · **M** = measured (see
 | Single instance; `--quit`, `--settings`, `--background` | L |
 | Tray icon and menu | — (icon present; menu not exercised) |
 | Start with Windows (HKCU Run) | — (not toggled, to avoid changing the developer's sign-in items) |
-| Sleep/resume, display changes, Explorer restart (`TaskbarCreated`) | — |
+| Sleep/resume (missing roots re-checked on resume), display changes, Explorer restart (`TaskbarCreated`) | — |
 | Session end saves and exits | — |
 | Accessible names and roles (MSAA): search box, results, list items, settings controls | L |
 | Screen reader (Narrator, NVDA) | — |
@@ -126,7 +130,8 @@ samples per build, p50 and p95 equal). See [BENCHMARKS.md](BENCHMARKS.md).
    which stay light in the dark theme.
 2. No animations (none are needed for function; reduced-motion settings are
    therefore respected trivially).
-3. Disconnected drives are not rescanned automatically when they return.
+3. A removable drive that is an indexed root keeps an open watch handle,
+   which may block a safe eject until Seek is paused (not tested).
 4. A full scan at startup rewrites the index file (about 38 MB for 430K
    entries) when anything changed; on slow drives, turn off *Rescan at
    startup*.
@@ -145,15 +150,17 @@ samples per build, p50 and p95 equal). See [BENCHMARKS.md](BENCHMARKS.md).
 |---|---|
 | Builds without warnings (`clippy --all-targets`) | pass (0 warnings) |
 | Formatting (`cargo fmt --check`) | pass |
-| Tests | pass: 119 tests (95 unit, 9 relevance, 4 engine, 6 app, 5 icon tool) |
-| Performance targets | pass, except cold start not verified; no regression against 0.1.0 |
+| Tests | pass: 135 tests (104 unit, 9 relevance, 8 engine, 1 model-based, 8 app, 5 icon tool), debug and release |
+| Performance targets | pass, except cold start not verified; audit fixes measured against the redesign commit: no regression beyond noise |
 | Security review (threat model, protected locations, no network) | pass, with open risks listed in the threat model |
 | Live UI verification | partial (see tables above) |
 | Accessibility with a real screen reader | not done |
 | Packaging | installer and ZIP built and install/uninstall verified; unsigned |
-| CI | not run |
+| CI | not run (workflows now use `--locked` and also trigger on `master`) |
 
-**Verdict: CONDITIONAL GO** for a public 0.1 preview, after:
+**Verdict: CONDITIONAL GO** for a public 0.1 preview (unchanged by the
+audit, which found and fixed two crashes and two privacy defects; see
+[AUDIT_REPORT.md](AUDIT_REPORT.md)), after:
 
 1. CI runs green on both toolchains;
 2. a manual pass on a second machine at 150 % scaling with two monitors

@@ -25,8 +25,11 @@
 * The first index of a large drive, especially a hard disk, can take a while;
   the Indexing page shows progress. Files already indexed are searchable
   meanwhile.
-* A disconnected drive is listed as unavailable. After reconnecting it, use
-  *Rebuild* (or restart Seek).
+* A disconnected drive is listed as unavailable. Seek checks again when a
+  drive is connected and after the PC wakes from sleep; if it is still
+  listed, use *Rebuild* (or restart Seek).
+* If Windows says a USB drive is in use when you eject it, pause indexing
+  (or quit Seek) first: Seek keeps a watch open on indexed drives.
 
 ## Search inside files finds nothing
 

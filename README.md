@@ -88,7 +88,7 @@ browser data. See [SECURITY.md](SECURITY.md) and
 
 - [User guide](docs/USER_GUIDE.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
 - [Architecture](docs/ARCHITECTURE.md) · [Benchmarks](docs/BENCHMARKS.md) · [Building](docs/BUILDING.md)
-- [Project status](docs/STATUS.md) · [Engineering report](docs/ENGINEERING_REPORT.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
+- [Project status](docs/STATUS.md) · [Engineering report](docs/ENGINEERING_REPORT.md) · [Release audit](docs/AUDIT_REPORT.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
 ## License
 

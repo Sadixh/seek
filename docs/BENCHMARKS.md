@@ -220,9 +220,13 @@ One window of the main run is not in the ranges above: in the third
 repetition of the redesigned build, the first idle window shows a spike to
 26 MB and 70 % of a core averaged over the 40 s. Both builds rescan the
 profile at startup (`rescan_on_startup`), and a scan that finished late is
-the likely cause: memory returned to 4.3 MB in the next sample. The cause
-was not investigated further. It did not recur in the two repeat
-repetitions. It is kept here rather than dropped.
+the likely cause: memory returned to 4.3 MB in the next sample. It did not
+recur in the two repeat repetitions. It is kept here rather than dropped;
+[the audit](#release-audit-19-december-2026) found three mechanisms that
+can produce such a window (the startup rescan's transient tables, watcher
+CPU under file churn in hidden folders, and this script summing every
+`seek*` process), fixed the last two, and could not reproduce the exact
+spike.
 
 ### Search over one million entries
 
@@ -274,3 +278,87 @@ three).
 
 Sizes are from the build packaged in this session; rebuilding changes them
 slightly. `SHA256SUMS.txt` in `dist/` lists the hashes of the packaged files.
+
+## Release audit, 19 December 2026
+
+Measured during the independent audit ([AUDIT_REPORT.md](AUDIT_REPORT.md)).
+**HEAD** is commit `6ad7626`, built in its own worktree; **audit** is the
+working tree with the audit fixes. Both were release builds with the same
+toolchain, run alternately from one portable folder (`seek.portable`) on a
+synthetic tree of 121,207 entries, so no real user data or configuration
+was touched. Input was posted to Seek's own windows (`WM_HOTKEY`, `WM_CHAR`)
+instead of being typed globally, so these figures are not directly
+comparable with the 431K-entry profile figures above.
+
+### Memory, CPU, latency (4 processes per build, alternating order)
+
+| Measure | HEAD | Audit |
+|---|---:|---:|
+| Idle, 17–27 s after start: private working set | 3.70–4.01 MB (p50 3.86) | 3.75–3.95 MB (p50 3.75) |
+| Idle: private bytes | 4.96–5.27 MB | 5.01–5.21 MB |
+| Idle: total working set (includes shared DLL pages) | 34.6–34.9 MB | 34.6–34.8 MB |
+| Launcher open with results: private working set | 7.18–7.21 MB | 7.18–7.27 MB |
+| Launcher open: private bytes | 10.41–10.43 MB | 10.40–10.48 MB |
+| Launcher open: total working set | 51.3 MB | 51.3–51.4 MB |
+| Idle CPU (15 s windows, 15.6 ms timer resolution) | 0 ticks | 0 ticks |
+| Startup → ready | 21.2–35.1 ms | 22.3–36.4 ms |
+| Hotkey → launcher painted (n = 48) | p50 9.9, p95 13.2 ms | p50 6.5, p95 10.5 ms |
+| Keystroke → results painted (n ≈ 330) | p50 26.7, p95 28.0 ms | p50 16.4, p95 27.4 ms |
+
+The latency rows are **not** a speed-up. Each process settles into one of
+two modes for its whole life: a fast one (hotkey about 6.5 ms, keystroke
+about 16 ms) and a slow one (about 10 ms and 26.5 ms); startup is bimodal
+too (about 22 or 35 ms). Across five runs both builds landed in both modes:
+in the first three runs HEAD was fast and the audit build slow, in the
+last run mostly the reverse. Per-query engine time stayed the same in both modes
+(about 11.5 ms for `report`), so the extra 10 ms is spent after the query
+in message delivery and painting. The cause is outside Seek's code
+(probably processor power management or scheduling; not verified). Both
+modes are far inside the 50 ms targets. This bimodality also explains the
+spread between earlier benchmark sessions.
+
+### Engine time per query on the same index
+
+Inside the engine (`search_now`), 40 repetitions per query, 121K entries:
+`report` p50 11.36 ms (audit) vs 11.23 ms (HEAD); `folder` 10.00 vs 9.89 ms;
+`holiday` 1.08 vs 1.08 ms. Equal within noise.
+
+### Search over one million entries (`seek-bench synth 1000000`)
+
+Seven alternating runs per build, "all queries" row, 50 iterations:
+
+| Build | p50 | p95 |
+|---|---:|---:|
+| HEAD | 3.31 (3.25–3.37) ms | 11.97 (11.53–15.56) ms |
+| Audit | 3.49 (3.30–3.82) ms | 12.93 (11.72–13.64) ms |
+
+The search code (`index/`, `matcher.rs`, `fold.rs`) is byte-for-byte
+unchanged, yet the two `seek-bench.exe` files differ in 284,511 bytes at the
+same size: fat LTO laid the code out differently because other modules
+changed. The audit build is about 5 % slower at p50 in this benchmark and
+equal in the engine measurement above. This is the same effect as the
+16.9 vs 17.7 ms gap on the `D:` drive above, and both builds stay under the
+20 ms target.
+
+### Watcher cost under file churn
+
+A script created and deleted files in a loop (3 runs × 10,000 cycles per
+case) inside the synthetic tree while the portable instance ran; CPU time
+of the Seek process per cycle, medians:
+
+| Folder the churn happens in | Before | After |
+|---|---:|---:|
+| Excluded folder (`node_modules`) | 145 µs | 9.4 µs |
+| Hidden, not indexed (like `AppData` caches) | 361 µs | 7.8 µs |
+| Indexed folder | 147 µs | 23.4 µs |
+
+"Before" is HEAD's watcher; "After" adds the 25 ms re-arm delay (bursts
+arrive as one batch) and the 30 s memory of declined hidden folders.
+
+### Index and binary
+
+* First index of the 120,000-file synthetic tree: 135 ms; restart with an
+  unchanged tree: background rescan 180–193 ms, nothing written, private
+  bytes peak 19.5 MB during the rescan, back to 5.2 MB within about 3 s.
+* `seek.exe`: 1,527,808 bytes (HEAD) → 1,546,240 bytes (audit, +18 KB),
+  under the 2 MB target.
