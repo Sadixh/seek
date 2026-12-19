@@ -197,6 +197,23 @@ protected-locations list) is discarded the same way.
   (`WM_DEVICECHANGE` / `DBT_DEVICEARRIVAL`) or the PC resumes from sleep,
   Seek checks the missing roots again; those that are back get a watcher and
   a rescan.
+* **Safe removal.** An open handle on a drive blocks Windows' eject, so the
+  watcher registers each root's handle with `CM_Register_Notification`. On
+  `QUERYREMOVE` (safe eject) or `REMOVEPENDING` (surprise removal) it closes
+  the handle *before the notification returns* (the callback waits for the
+  watcher thread, at most two seconds, and never vetoes the removal), then
+  reports the root as released. The indexer marks it unavailable and, if a
+  scan is running, restarts that scan without the drive. While a device is
+  being removed its roots are quarantined (`watch::is_removing`): no new
+  watcher, scan or missing-root re-check opens them. If another program
+  vetoes the removal (`QUERYREMOVEFAILED`), or nothing more is heard within
+  10 seconds, the watcher reopens the root and the indexer rescans it,
+  since changes in between were not seen. When the device is gone
+  (`REMOVECOMPLETE`) the root is reported lost like any missing folder, and
+  the arrival re-check above brings it back when the drive returns. File
+  handles held by other programs, or by Seek's own short-lived reads (a
+  directory listing, a content search), are not touched: those last
+  milliseconds and are not held between operations.
 * **After a settings change** the existing index is still served while the
   new scan runs, but results are filtered by the new roots, exclusions and
   hidden/system options, so a newly excluded folder disappears at once. The

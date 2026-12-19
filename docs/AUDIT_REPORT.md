@@ -294,7 +294,7 @@ Not reproduced, or out of reach without disruptive steps:
 
 | ID | Sev. | Risk | Notes |
 |---|---|---|---|
-| H1 | P2 | A safe eject of a removable root may be refused while Seek keeps its watch handle open | Seek does not register `DBT_DEVICEQUERYREMOVE`. Workaround: pause indexing. Not tested. |
+| H1 | P2 | A safe eject of a removable root may be refused while Seek keeps its watch handle open | Seek did not register for device-removal notifications. Workaround: pause indexing. **Since addressed:** the watcher now releases the handle on removal requests (see ARCHITECTURE.md, *Safe removal*); tested with simulated notifications, a real USB eject is still to be tested. |
 | H2 | P3 | Shell icon extraction for `.lnk`, `.url` or `desktop.ini` that names an icon on a UNC path may contact that host | Explorer behaves the same way. Not tested; it would need a network share. |
 | H3 | P3 | Query terms beyond 8 are ignored silently | `index/search.rs:49` (`MAX_TERMS`). By design for bounded cost; not surfaced in the UI. |
 | H4 | P3 | Memory-mapped index on removable media: if the device vanishes, reading a page could raise an in-page error | Normal roots keep the index in `%LOCALAPPDATA%`, so this applies only to portable mode run from a USB stick. Not tested. |

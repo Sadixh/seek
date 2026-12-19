@@ -28,8 +28,12 @@
 * A disconnected drive is listed as unavailable. Seek checks again when a
   drive is connected and after the PC wakes from sleep; if it is still
   listed, use *Rebuild* (or restart Seek).
-* If Windows says a USB drive is in use when you eject it, pause indexing
-  (or quit Seek) first: Seek keeps a watch open on indexed drives.
+* Seek lets go of an indexed drive as soon as Windows starts to eject it, so
+  it should not be the program that keeps a USB drive "in use". If Windows
+  still refuses, another program has files open on it; Seek's drive is then
+  watched again automatically. Pausing indexing (or quitting Seek) rules
+  Seek out. After the drive is removed it is listed as unavailable, and
+  indexed again when it is plugged back in.
 
 ## Search inside files finds nothing
 

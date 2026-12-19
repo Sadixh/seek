@@ -147,7 +147,14 @@ impl WatchGate {
 
     /// The indexer took one batch off the queue.
     fn received(&self) {
-        self.pending.fetch_sub(1, Ordering::AcqRel);
+        // Never below zero: a count that wrapped would drop every batch.
+        let mut n = self.pending.load(Ordering::Acquire);
+        while n > 0 {
+            match self.pending.compare_exchange_weak(n, n - 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => break,
+                Err(now) => n = now,
+            }
+        }
     }
 
     /// True (once) if a batch was dropped since the last call.
@@ -1316,8 +1323,10 @@ impl Indexer<'_> {
             return;
         }
         let missing = self.inner.status.lock().map(|s| s.missing_roots.clone()).unwrap_or_default();
-        let back: Vec<String> =
-            missing.into_iter().filter(|m| self.cfg.roots.iter().any(|r| segment::names_equal(r, m)) && scan::stat(m).is_some_and(|x| x.is_dir())).collect();
+        let back: Vec<String> = missing
+            .into_iter()
+            .filter(|m| self.cfg.roots.iter().any(|r| segment::names_equal(r, m)) && !crate::watch::is_removing(m) && scan::stat(m).is_some_and(|x| x.is_dir()))
+            .collect();
         if back.is_empty() {
             return;
         }
@@ -1325,6 +1334,16 @@ impl Indexer<'_> {
         set_status(self.inner, |s| s.missing_roots.retain(|m| !back.contains(m)));
         self.start_watcher();
         self.events_lost();
+    }
+
+    /// Records that root number `r` cannot be watched or read now.
+    fn root_missing(&mut self, r: usize) {
+        let root = self.cfg.roots.get(r).cloned().unwrap_or_default();
+        set_status(self.inner, |s| {
+            if !s.missing_roots.contains(&root) {
+                s.missing_roots.push(root);
+            }
+        });
     }
 
     fn cancel_scan(&mut self) {
@@ -1351,6 +1370,13 @@ impl Indexer<'_> {
         }
         let first = self.inner.state.read().map(|g| g.is_none()).unwrap_or(true);
         let mut cfg = self.cfg.clone();
+        // A drive Windows is removing is left alone: opening it would stop
+        // the eject. It is scanned again if the removal fails.
+        cfg.roots.retain(|r| !crate::watch::is_removing(r));
+        if cfg.roots.is_empty() {
+            set_status(self.inner, |s| s.scanning = false);
+            return;
+        }
         cfg.background = !first && !force;
         let table = Arc::new(Mutex::new(MemTable::new()));
         let ctl = Arc::new(Control::default());
@@ -1656,13 +1682,23 @@ impl Indexer<'_> {
                     crate::trace::event(format_args!("change notifications overflowed"));
                     self.events_lost();
                 }
-                WatchMsg::Lost(r) => {
-                    let root = self.cfg.roots.get(r).cloned().unwrap_or_default();
-                    set_status(self.inner, |s| {
-                        if !s.missing_roots.contains(&root) {
-                            s.missing_roots.push(root);
-                        }
-                    });
+                WatchMsg::Lost(r) => self.root_missing(r),
+                WatchMsg::Released(r) => {
+                    crate::trace::event(format_args!("device removal requested: released root {r}"));
+                    self.root_missing(r);
+                    if self.scan_thread.is_some() {
+                        // The running scan may be reading that drive: stop it
+                        // and start again without it.
+                        self.start_scan(false);
+                    }
+                }
+                WatchMsg::Restored(r) => {
+                    crate::trace::event(format_args!("device removal cancelled: watching root {r} again"));
+                    if let Some(root) = self.cfg.roots.get(r).cloned() {
+                        set_status(self.inner, |s| s.missing_roots.retain(|m| !segment::names_equal(m, &root)));
+                    }
+                    // Changes made while it was not watched were not seen.
+                    self.events_lost();
                 }
             },
             Cmd::Recheck => self.recheck_roots(),
@@ -1703,6 +1739,13 @@ impl Indexer<'_> {
                         s.scanning = false;
                         s.denied = stats.denied;
                         s.missing_roots = stats.missing_roots.clone();
+                        // Roots left out of the scan because their device is
+                        // being removed are still missing.
+                        for r in self.cfg.roots.iter().filter(|r| crate::watch::is_removing(r)) {
+                            if !s.missing_roots.contains(r) {
+                                s.missing_roots.push(r.clone());
+                            }
+                        }
                         s.last_scan_ms = stats.millis;
                     });
                     if overflow {
@@ -1786,6 +1829,10 @@ mod queue_tests {
         assert_eq!(rx.try_iter().count(), WATCH_QUEUE, "at most WATCH_QUEUE batches wait");
         assert!(gate.take_lost());
         assert!(!gate.take_lost(), "reported once");
+        // A notice the gate never counted (as from a test) cannot wrap it.
+        let spare = WatchGate::default();
+        spare.received();
+        assert_eq!(spare.pending.load(Ordering::Acquire), 0);
         // Receiving frees the slots again.
         for _ in 0..WATCH_QUEUE {
             gate.received();
@@ -1852,5 +1899,139 @@ mod protect_tests {
             assert!(cfg.path_excluded(&format!("{dir}\\Default\\Login Data")), "{dir}");
         }
         assert!(cfg.path_excluded("C:\\SeekData\\index.1.seek"));
+    }
+}
+
+/// What the indexer does when Windows removes a drive, and when it does not.
+#[cfg(all(test, windows))]
+mod removal_tests {
+    use super::*;
+    use crate::results::ItemKind;
+
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(tag: &str) -> Dir {
+            let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+            let p = std::env::temp_dir().join(format!("seek-rm-{tag}-{}-{n}", std::process::id()));
+            std::fs::create_dir_all(&p).unwrap();
+            Dir(p)
+        }
+
+        fn s(&self) -> String {
+            self.0.to_string_lossy().to_string()
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            crate::watch::clear_removing_for_test(&self.s());
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn wait(what: &str, mut f: impl FnMut() -> bool) {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(20) {
+            if f() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    /// True if a file called exactly `name` is in the index.
+    fn has(e: &Engine, name: &str) -> bool {
+        e.search_now(name).items.iter().any(|i| matches!(i.kind, ItemKind::File) && i.title == name)
+    }
+
+    fn ready(e: &Engine) -> bool {
+        let s = e.status();
+        s.phase == Phase::Ready && !s.scanning
+    }
+
+    /// Nothing holds `dir` open (an exclusive open succeeds).
+    fn is_free(dir: &str) -> bool {
+        crate::watch::is_free_for_test(dir)
+    }
+
+    #[test]
+    fn released_drive_is_left_alone_until_removal_fails_or_it_returns() {
+        let home = Dir::new("home");
+        let drive = Dir::new("drive");
+        let data = Dir::new("data");
+        std::fs::write(home.0.join("home-note.txt"), b"").unwrap();
+        std::fs::write(drive.0.join("usb-photo.txt"), b"").unwrap();
+        let s = Settings {
+            index_roots: vec![home.s(), drive.s()],
+            provider_apps: false,
+            provider_settings: false,
+            provider_commands: false,
+            web_fallback: false,
+            history: false,
+            ..Settings::default()
+        };
+        let e = Engine::start(data.0.clone(), s, |_| {});
+        wait("first index", || ready(&e) && has(&e, "usb-photo.txt"));
+        assert!(!is_free(&drive.s()), "watched");
+        std::fs::write(drive.0.join("pre.txt"), b"").unwrap();
+        wait("pre watched", || has(&e, "pre.txt"));
+
+        // Windows asks to remove the drive. The first watcher has epoch 1.
+        crate::watch::mark_removing_for_test(&drive.s());
+        e.send(Cmd::Watch(1, WatchMsg::Released(1)));
+        wait("drive reported missing", || e.status().missing_roots.iter().any(|m| segment::names_equal(m, &drive.s())));
+
+        // A re-check (another drive arrived) must not reopen it, and a scan
+        // must not read it.
+        e.recheck_roots();
+        e.rebuild();
+        wait("rescan without the drive", || ready(&e) && !has(&e, "usb-photo.txt"));
+        assert!(has(&e, "home-note.txt"), "other folders are still indexed");
+        assert!(e.status().missing_roots.iter().any(|m| segment::names_equal(m, &drive.s())), "still missing after the scan");
+
+        // The removal fails: the drive is read and watched again.
+        crate::watch::clear_removing_for_test(&drive.s());
+        e.send(Cmd::Watch(1, WatchMsg::Restored(1)));
+        wait("drive indexed again", || ready(&e) && has(&e, "usb-photo.txt"));
+        assert!(e.status().missing_roots.is_empty());
+        std::fs::write(drive.0.join("later.txt"), b"").unwrap();
+        wait("watched", || has(&e, "later.txt"));
+        e.shutdown();
+    }
+
+    #[test]
+    fn a_scan_running_when_the_drive_is_released_is_restarted_without_it() {
+        let drive = Dir::new("only-drive");
+        let data = Dir::new("data2");
+        // Enough folders that the first scan is still running when the
+        // message arrives.
+        for i in 0..300 {
+            let d = drive.0.join(format!("d{i}"));
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("f.txt"), b"").unwrap();
+        }
+        let s = Settings {
+            index_roots: vec![drive.s()],
+            provider_apps: false,
+            provider_settings: false,
+            provider_commands: false,
+            web_fallback: false,
+            history: false,
+            ..Settings::default()
+        };
+        let e = Engine::start(data.0.clone(), s, |_| {});
+        wait("scan started", || e.status().scanning || ready(&e));
+        crate::watch::mark_removing_for_test(&drive.s());
+        e.send(Cmd::Watch(1, WatchMsg::Released(0)));
+        // The only root is being removed: no scan may be left running, and
+        // the engine stays responsive.
+        wait("scan stopped", || !e.status().scanning);
+        wait("reported missing", || !e.status().missing_roots.is_empty());
+        crate::watch::clear_removing_for_test(&drive.s());
+        e.send(Cmd::Watch(1, WatchMsg::Restored(0)));
+        wait("indexed after restore", || ready(&e) && e.status().entries >= 600);
+        e.shutdown();
     }
 }

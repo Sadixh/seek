@@ -77,6 +77,7 @@ the development machine · **M** = measured (see
 | Watcher overflow → rescan | — (kernel overflow not triggered in tests); the bounded-queue drop path that shares the recovery is A |
 | Watcher on volumes without `ReadDirectoryChangesExW` (FAT32, exFAT) | A (simulated refusal; no real FAT volume tested) |
 | Disconnected drives | reported; re-checked on device arrival and on resume: A (engine), L (simulated `WM_DEVICECHANGE` to the portable build); a real USB plug-in not tested |
+| Safe removal: handle released on `QUERYREMOVE`/`REMOVEPENDING`, reopened on `QUERYREMOVEFAILED` or after 10 s, quarantine against scans and re-checks | A (simulated notifications; the system accepts the registration on a real directory handle); a real USB eject not tested |
 
 ### Windows integration
 
@@ -130,8 +131,10 @@ samples per build, p50 and p95 equal). See [BENCHMARKS.md](BENCHMARKS.md).
    which stay light in the dark theme.
 2. No animations (none are needed for function; reduced-motion settings are
    therefore respected trivially).
-3. A removable drive that is an indexed root keeps an open watch handle,
-   which may block a safe eject until Seek is paused (not tested).
+3. Seek releases an indexed removable drive when Windows starts to eject
+   it (see [ARCHITECTURE.md](ARCHITECTURE.md), *Safe removal*). The release,
+   the reopen after a vetoed removal and the quarantine are tested with
+   simulated notifications; ejecting a real USB drive is not yet tested.
 4. A full scan at startup rewrites the index file (about 38 MB for 430K
    entries) when anything changed; on slow drives, turn off *Rescan at
    startup*.

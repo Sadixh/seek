@@ -31,6 +31,15 @@ First version.
   known-folder path.
 - `docs/BUILDING.md` text restored; CI and packaging use `--locked`.
 
+### Changed
+
+- Safe removal of indexed drives: Seek now closes its watch on a drive as
+  soon as Windows starts to eject it, instead of holding the drive "in use",
+  and watches it again if the eject is cancelled. Scans and missing-folder
+  re-checks leave a drive alone while it is being removed. A drive that is
+  removed is listed as unavailable and indexed again when it returns, as
+  before.
+
 ### Added
 
 - Global launcher (<kbd>Alt</kbd>+<kbd>Space</kbd>, configurable, with

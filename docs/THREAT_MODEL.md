@@ -95,10 +95,12 @@ add-ons, and it does not change policies or system settings.
   Explorer does. A `.lnk`, `.url` or `desktop.ini` that names an icon on a
   network path may make Windows contact that host when the result is drawn.
   Not tested; the behaviour is Explorer's, not Seek's own code.
-* **Removable drives** that are indexed roots keep an open watch handle, which
-  may make Windows refuse a safe eject until Seek is paused or quit (not
-  tested). Seek does not yet register for `DBT_DEVICEQUERYREMOVE` to close the
-  handle.
+* **Removable drives** that are indexed roots are released when Windows asks
+  to remove the device (device-handle notification; the callback never vetoes
+  a removal and waits at most two seconds for the watcher to close its
+  handle). Tested with simulated notifications; a real USB eject is not yet
+  tested. A program other than Seek holding files open on the drive can still
+  make Windows refuse the eject.
 * **Panics end only their thread.** A bug that panics in the search or
   indexer thread leaves the window running without that function until
   restart; `seek.log` records the thread and source location (not the
