@@ -1,0 +1,7 @@
+# Text is stored with LF line endings and checked out with the platform's
+# (CRLF on Windows). Binary assets are never converted.
+* text=auto
+*.png binary
+*.ico binary
+*.bmp binary
+*.webp binary
