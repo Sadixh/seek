@@ -45,6 +45,8 @@ pub struct Icons {
     brand: RefCell<HashMap<i32, Option<Rc<Img>>>>,
     tx: Sender<Job>,
     done: Done,
+    /// A folder without a custom icon (Seek's data folder).
+    plain_dir: String,
 }
 
 const CAPACITY: usize = 600;
@@ -59,7 +61,13 @@ type SymbolCache = RefCell<HashMap<(Symbol, i32, u32), Rc<Img>>>;
 /// Extensions whose icon depends on the individual file.
 const PER_FILE: &[&str] = &["exe", "lnk", "ico", "url", "appref-ms", "msc", "cpl", "scr", "website"];
 
-fn cache_key(key: &IconKey, size: i32) -> Option<(String, String)> {
+/// The cache key for an icon and the shell item to extract it from.
+///
+/// Folders other than drive roots share one icon. It is always extracted
+/// from `plain_dir`, a folder without customisation, never from the folder
+/// being shown: a folder with its own icon (Documents, or any `desktop.ini`
+/// icon) would otherwise set the icon of every folder for the session.
+fn cache_key(key: &IconKey, size: i32, plain_dir: &str) -> Option<(String, String)> {
     match key {
         IconKey::App(parsing) => Some((format!("a:{parsing}@{size}"), format!("shell:AppsFolder\\{parsing}"))),
         IconKey::Path(path, is_dir) => {
@@ -75,7 +83,8 @@ fn cache_key(key: &IconKey, size: i32) -> Option<(String, String)> {
                     _ => format!("p:{}", path.to_lowercase()),
                 }
             };
-            Some((format!("{k}@{size}"), path.clone()))
+            let target = if k == "dir" { plain_dir.to_string() } else { path.clone() };
+            Some((format!("{k}@{size}"), target))
         }
         IconKey::Glyph(_) => None,
     }
@@ -176,7 +185,7 @@ fn worker(rx: Receiver<Job>, done: Done, notify: SendHwnd, msg: u32) {
 
 impl Icons {
     /// Starts the icon thread; it posts `msg` to `notify` when icons arrive.
-    pub fn new(notify: SendHwnd, msg: u32) -> Icons {
+    pub fn new(notify: SendHwnd, msg: u32, plain_dir: String) -> Icons {
         let (tx, rx) = channel::<Job>();
         let done = Arc::new(Mutex::new(Vec::new()));
         let d2 = done.clone();
@@ -189,12 +198,13 @@ impl Icons {
             brand: RefCell::new(HashMap::new()),
             tx,
             done,
+            plain_dir,
         }
     }
 
     /// Returns the icon if cached; otherwise queues it and returns None.
     pub fn get(&self, key: &IconKey, size: i32) -> Option<Rc<Img>> {
-        let (k, target) = cache_key(key, size)?;
+        let (k, target) = cache_key(key, size, &self.plain_dir)?;
         if let Some(s) = self.map.borrow().get(&k) {
             return match s {
                 Slot::Ready(i) => Some(i.clone()),
@@ -295,5 +305,22 @@ pub fn glyph_for(key: &IconKey) -> GlyphKind {
         IconKey::Path(_, true) => GlyphKind::Folder,
         IconKey::Path(_, false) => GlyphKind::File,
         IconKey::App(_) => GlyphKind::App,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_icons_come_from_a_plain_folder() {
+        let k = |p: &str, dir: bool| cache_key(&IconKey::Path(p.into(), dir), 32, "C:\\Data\\Seek");
+        // Any folder, customised or not, maps to the shared key, extracted from the plain folder.
+        assert_eq!(k("C:\\Users\\sam\\Documents", true), Some(("dir@32".into(), "C:\\Data\\Seek".into())));
+        assert_eq!(k("D:\\Work\\Project", true), Some(("dir@32".into(), "C:\\Data\\Seek".into())));
+        // Drive roots and per-file types keep their own icon.
+        assert_eq!(k("D:\\", true), Some(("p:d:\\@32".into(), "D:\\".into())));
+        assert_eq!(k("C:\\Tools\\App.exe", false), Some(("p:c:\\tools\\app.exe@32".into(), "C:\\Tools\\App.exe".into())));
+        assert_eq!(k("C:\\Docs\\a.PDF", false), Some(("e:pdf@32".into(), "C:\\Docs\\a.PDF".into())));
     }
 }

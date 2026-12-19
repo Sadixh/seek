@@ -232,7 +232,7 @@ impl App {
         let app = Box::leak(Box::new(App {
             main,
             engine,
-            icons: Icons::new(SendHwnd::new(main), WM_APP_ICONS),
+            icons: Icons::new(SendHwnd::new(main), WM_APP_ICONS, data_dir.display().to_string()),
             launcher: Launcher::new(),
             widget: Widget::new(),
             tray: Tray::new(),
@@ -813,9 +813,23 @@ pub unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             return 0;
         }
         WM_POWERBROADCAST => {
-            // PBT_APMRESUMEAUTOMATIC: displays may have changed while asleep.
-            if wp == 0x12 && a.widget.exists() {
-                a.widget.validate_position();
+            if wp as u32 == PBT_APMRESUMEAUTOMATIC {
+                // Displays may have changed while asleep, and drives may
+                // have been connected.
+                if a.widget.exists() {
+                    a.widget.validate_position();
+                }
+                a.engine.recheck_roots();
+            }
+            return 1;
+        }
+        WM_DEVICECHANGE => {
+            // A volume arrived (USB drive, mapped network drive, mounted
+            // image): indexed folders that were missing may be back. The
+            // re-check only looks at folders reported missing, so lParam is
+            // not inspected.
+            if wp as u32 == DBT_DEVICEARRIVAL {
+                a.engine.recheck_roots();
             }
             return 1;
         }

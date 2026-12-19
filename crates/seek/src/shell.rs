@@ -71,6 +71,22 @@ fn shell_execute(verb: Option<&str>, file: &str, args: &str, dir: Option<&str>) 
     }
 }
 
+/// What to run elevated, and in which folder. Only an absolute path is a
+/// file: an application's parsing name such as `{GUID}\\App.exe` (a known
+/// folder plus a relative path) also contains a backslash but must go
+/// through the Applications folder, with no working folder.
+fn runas_target(p: &str) -> (String, Option<String>) {
+    let b = p.as_bytes();
+    let absolute = (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\') || p.starts_with("\\\\");
+    if absolute {
+        (p.to_string(), parent_dir(p))
+    } else if p.starts_with("shell:") {
+        (p.to_string(), None)
+    } else {
+        (format!("shell:AppsFolder\\{p}"), None)
+    }
+}
+
 fn parent_dir(path: &str) -> Option<String> {
     let p = std::path::Path::new(path).parent()?;
     let s = p.to_string_lossy().to_string();
@@ -108,15 +124,11 @@ fn run(e: &Exec) -> Result<(), (String, u32)> {
             shell_execute(None, target, args, None).map_err(|c| (target.clone(), c))
         }
         Exec::RunAs(p) => {
-            let target = if p.contains('\\') && !p.starts_with("shell:") {
-                if missing(p) {
-                    return Err((name_of(p), 2));
-                }
-                p.clone()
-            } else {
-                format!("shell:AppsFolder\\{p}")
-            };
-            shell_execute(Some("runas"), &target, "", parent_dir(p).as_deref()).map_err(|c| (name_of(p), c))
+            let (target, dir) = runas_target(p);
+            if dir.is_some() && missing(p) {
+                return Err((name_of(p), 2));
+            }
+            shell_execute(Some("runas"), &target, "", dir.as_deref()).map_err(|c| (name_of(p), c))
         }
         Exec::Reveal(p) => {
             if missing(p) {
@@ -184,5 +196,22 @@ pub fn copy_text(owner: HWND, text: &str) -> bool {
         }
         CloseClipboard();
         ok
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::runas_target;
+
+    #[test]
+    fn runas_targets() {
+        assert_eq!(runas_target("C:\\Tools\\app.exe"), ("C:\\Tools\\app.exe".into(), Some("C:\\Tools".into())));
+        assert_eq!(runas_target("\\\\srv\\share\\tool.exe").1.as_deref(), Some("\\\\srv\\share\\"));
+        // Known-folder parsing names are not file paths.
+        assert_eq!(
+            runas_target("{6D809377-6AF0-444B-8957-A3773F02200E}\\Vendor\\app.exe"),
+            ("shell:AppsFolder\\{6D809377-6AF0-444B-8957-A3773F02200E}\\Vendor\\app.exe".into(), None)
+        );
+        assert_eq!(runas_target("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"), ("shell:AppsFolder\\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".into(), None));
     }
 }

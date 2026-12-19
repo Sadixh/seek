@@ -133,6 +133,19 @@ fn main() {
     let data_dir = util::data_dir();
     let _ = std::fs::create_dir_all(&data_dir);
     util::init_log(&data_dir);
+    // A panic ends only its own thread (search, indexer, ...), which would
+    // otherwise go unnoticed in a GUI process. Log where it happened, but
+    // not the message, which can quote query text or file names.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+        let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
+        util::log(&format!("panic in thread {thread} at {at}"));
+        default_hook(info);
+    }));
+    if util::tracing() {
+        seek_core::trace::set_sink(|m| util::log(&format!("trace: {m}")));
+    }
     let (settings, first_run) = app::load_settings(&data_dir.join("settings.ini"));
     seek_core::i18n::set_language(&settings.language, Some(&util::exe_dir().join("locales")));
 

@@ -351,6 +351,9 @@ impl View {
     }
 
     fn apply(&self, rs: ResultSet) {
+        if crate::util::tracing() {
+            crate::util::log(&format!("trace: results composed in {} us", rs.micros));
+        }
         let mut items = rs.items;
         if items.is_empty() && !rs.query.trim().is_empty() {
             items.push(Item::new(
