@@ -286,9 +286,7 @@ fn res_file(res: &[Res]) -> Vec<u8> {
 
 fn main() {
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../assets");
-    for f in ["seek.ico", "tray-light.ico", "tray-dark.ico"] {
-        println!("cargo:rerun-if-changed={}", root.join(f).display());
-    }
+    println!("cargo:rerun-if-changed={}", root.join("seek.ico").display());
     println!("cargo:rerun-if-changed=build.rs");
     let target = std::env::var("TARGET").unwrap_or_default();
     let profile = std::env::var("PROFILE").unwrap_or_default();
@@ -299,9 +297,8 @@ fn main() {
     let version = std::env::var("CARGO_PKG_VERSION").unwrap();
     let mut res = Vec::new();
     let mut next = 1u16;
+    // One icon for everything: executable, window, tray and Start menu.
     add_icon(&mut res, &root.join("seek.ico"), 1, &mut next);
-    add_icon(&mut res, &root.join("tray-light.ico"), 2, &mut next);
-    add_icon(&mut res, &root.join("tray-dark.ico"), 3, &mut next);
     res.push(Res { kind: RT_MANIFEST, id: 1, data: manifest(&version).into_bytes() });
     res.push(Res { kind: RT_VERSION, id: 1, data: version_resource(&version) });
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());

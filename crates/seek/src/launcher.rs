@@ -28,7 +28,6 @@ pub struct Launcher {
     dpi: Cell<u32>,
     work: Cell<RECT>,
     canvas: RefCell<Option<Canvas>>,
-    mark: RefCell<Option<(i32, u32, Vec<u8>)>>,
     pub shown_at: Cell<u64>,
 }
 
@@ -37,12 +36,26 @@ struct Layout {
     w: i32,
     h: i32,
     search_h: i32,
+    /// "Pinned and recent" label above the list (0 when absent).
+    header_h: i32,
     list_y: i32,
     list_h: i32,
+    /// First-run tips under the search box (0 when absent).
+    tips_y: i32,
+    tips_h: i32,
     footer_y: i32,
     footer_h: i32,
     edit: RECT,
 }
+
+/// Tips shown before anything has been opened: (example, what it does).
+const TIPS: [(M, M); 5] = [
+    (M::TipAppsExample, M::TipApps),
+    (M::TipFilesExample, M::TipFiles),
+    (M::TipCalcExample, M::TipCalc),
+    (M::TipSettingsExample, M::TipSettings),
+    (M::TipWebExample, M::TipWeb),
+];
 
 impl Launcher {
     pub fn new() -> Launcher {
@@ -53,7 +66,6 @@ impl Launcher {
             dpi: Cell::new(0),
             work: Cell::new(RECT { left: 0, top: 0, right: 1280, bottom: 720 }),
             canvas: RefCell::new(None),
-            mark: RefCell::new(None),
             shown_at: Cell::new(0),
         }
     }
@@ -106,7 +118,6 @@ impl Launcher {
         }
         self.dpi.set(dpi);
         self.view.update_metrics(dpi, 20.0);
-        *self.mark.borrow_mut() = None;
     }
 
     /// Recreates fonts and colours (theme, text size or density changed).
@@ -130,14 +141,30 @@ impl Launcher {
         let work = self.work.get();
         let ww = work.right - work.left;
         let w = px(s.launcher_width.clamp(420, 1400) as f32, dpi).min(ww - px(32.0, dpi)).max(px(320.0, dpi));
-        let search_h = px(58.0 * k.max(1.0), dpi);
+        let search_h = px(60.0 * k.max(1.0), dpi);
         let rows = self.view.visible_rows() as i32;
+        let empty_query = self.view.query.borrow().trim().is_empty() && self.view.actions.borrow().is_none();
         let pad = px(6.0, dpi);
+        let mut y = search_h + 1;
+        let header_h = if rows > 0 && empty_query { px(30.0 * k.max(1.0), dpi) } else { 0 };
+        y += if header_h > 0 {
+            header_h
+        } else if rows > 0 {
+            pad
+        } else {
+            0
+        };
+        let list_y = y;
         let list_h = rows * self.view.row_h();
-        let list_y = search_h + 1 + pad;
-        let footer_h = px(32.0, dpi);
-        let footer_y = if rows > 0 { list_y + list_h + pad } else { search_h };
-        let h = footer_y + 1 + footer_h;
+        if rows > 0 {
+            y += list_h + pad;
+        }
+        let tips_y = y;
+        let tips_h = if rows == 0 && empty_query { px((22.0 + 30.0 * TIPS.len() as f32) * k.max(1.0) + 22.0, dpi) } else { 0 };
+        y += tips_h;
+        let footer_y = y;
+        let footer_h = px(36.0 * k.max(1.0), dpi);
+        let h = footer_y + footer_h;
         let q = self.view.fonts.borrow().as_ref().map_or(px(26.0, dpi), |f| {
             // SAFETY: a screen DC is only used for measuring.
             let dc = unsafe { GetDC(std::ptr::null_mut()) };
@@ -146,9 +173,8 @@ impl Launcher {
             unsafe { ReleaseDC(std::ptr::null_mut(), dc) };
             lh
         });
-        let ex = px(54.0, dpi);
-        let edit = RECT { left: ex, top: (search_h - q) / 2, right: w - px(18.0, dpi), bottom: (search_h - q) / 2 + q };
-        Layout { w, h, search_h, list_y, list_h, footer_y, footer_h, edit }
+        let edit = RECT { left: px(58.0, dpi), top: (search_h - q) / 2, right: w - px(20.0, dpi), bottom: (search_h - q) / 2 + q };
+        Layout { w, h, search_h, header_h, list_y, list_h, tips_y, tips_h, footer_y, footer_h, edit }
     }
 
     /// Sizes and positions the window and its children for the current rows.
@@ -281,19 +307,6 @@ impl Launcher {
         }
     }
 
-    fn mark_image(&self, size: i32, color: u32) -> Vec<u8> {
-        let mut m = self.mark.borrow_mut();
-        if let Some((s, c, img)) = &*m
-            && *s == size
-            && *c == color
-        {
-            return img.clone();
-        }
-        let img = seek_core::art::mark(size as usize, color).to_bgra_premul();
-        *m = Some((size, color, img.clone()));
-        img
-    }
-
     fn paint(&self, hdc: HDC) {
         let l = self.layout();
         let mut slot = self.canvas.borrow_mut();
@@ -305,16 +318,34 @@ impl Launcher {
         let pal = app.palette();
         let dpi = self.dpi.get().max(96);
         cv.fill(0, 0, l.w, l.h, pal.bg);
-        // Search mark.
-        let ms = px(20.0, dpi);
-        let img = self.mark_image(ms, pal.accent);
-        cv.blit(px(20.0, dpi), (l.search_h - ms) / 2, ms, ms, &img);
-        // Dividers.
-        if l.list_h > 0 {
+        // The logo marks the search box.
+        let ms = px(24.0, dpi);
+        let (mx, my) = (px(20.0, dpi), (l.search_h - ms) / 2);
+        match app.icons.brand(ms).filter(|_| !pal.high_contrast) {
+            Some(img) => cv.blit(mx, my, img.w, img.h, &img.bgra),
+            None => {
+                let img = app.icons.symbol(seek_core::art::Symbol::Search, ms, pal.text);
+                cv.blit(mx, my, img.w, img.h, &img.bgra);
+            }
+        }
+        if l.list_h > 0 || l.tips_h > 0 {
             cv.fill(0, l.search_h, l.w, 1, pal.divider);
         }
-        cv.fill(0, l.footer_y, l.w, 1, pal.divider);
-        // Footer.
+        let fonts = self.view.fonts.borrow();
+        if let Some(f) = fonts.as_ref() {
+            let text_x = px(4.0, dpi) + self.view.metrics.get().inset + px(12.0, dpi);
+            if l.header_h > 0 {
+                let t = Text { dc: cv.dc, font: &f.small_b };
+                let label = if self.view.items.borrow().iter().any(|i| i.pinned) { tr(M::HeaderPinnedRecent) } else { tr(M::KindRecent) };
+                let b: Vec<u16> = label.encode_utf16().collect();
+                let y = l.search_h + 1 + (l.header_h - t.line_height()) / 2 + px(2.0, dpi);
+                t.draw(&b, text_x, y, pal.subtext);
+            }
+            if l.tips_h > 0 {
+                self.paint_tips(cv, &l, f, text_x);
+            }
+        }
+        drop(fonts);
         self.paint_footer(cv, &l);
         // Border where DWM does not draw one (Windows 10).
         if !crate::app::dwm_rounded() || pal.high_contrast {
@@ -327,54 +358,70 @@ impl Launcher {
         cv.present(hdc, 0, 0);
     }
 
+    /// First-run help: what can be typed, with examples.
+    fn paint_tips(&self, cv: &mut Canvas, l: &Layout, f: &crate::searchui::Fonts, x: i32) {
+        let pal = app().palette();
+        let dpi = self.dpi.get().max(96);
+        let k = app().settings().font_scale.clamp(80, 160) as f32 / 100.0;
+        let tb = Text { dc: cv.dc, font: &f.small_b };
+        let t = Text { dc: cv.dc, font: &f.small };
+        let tn = Text { dc: cv.dc, font: &f.title };
+        let mut y = l.tips_y + px(14.0, dpi);
+        let title: Vec<u16> = tr(M::TipsTitle).encode_utf16().collect();
+        tb.draw(&title, x, y, pal.subtext);
+        y += px(22.0 * k.max(1.0), dpi);
+        let row = px(30.0 * k.max(1.0), dpi);
+        let chip_w = TIPS.iter().map(|(e, _)| t.width(&tr(*e).encode_utf16().collect::<Vec<u16>>())).max().unwrap_or(0) + px(20.0, dpi);
+        for (ex, what) in TIPS {
+            let eb: Vec<u16> = tr(ex).encode_utf16().collect();
+            let ch = t.line_height() + px(6.0, dpi);
+            let cy = y + (row - ch) / 2;
+            if pal.high_contrast {
+                cv.round_rect_outline(x as f32, cy as f32, chip_w as f32, ch as f32, px(6.0, dpi) as f32, 1.0, pal.text, 1.0);
+            } else {
+                cv.round_rect(x as f32, cy as f32, chip_w as f32, ch as f32, px(6.0, dpi) as f32, pal.key_bg, 1.0);
+            }
+            t.draw(&eb, x + px(10.0, dpi), cy + (ch - t.line_height()) / 2, pal.key_text);
+            let wb: Vec<u16> = tr(what).encode_utf16().collect();
+            tn.draw(&wb, x + chip_w + px(14.0, dpi), y + (row - tn.line_height()) / 2, pal.text);
+            y += row;
+        }
+    }
+
     fn paint_footer(&self, cv: &mut Canvas, l: &Layout) {
         let app = app();
         let pal = app.palette();
         let dpi = self.dpi.get().max(96);
         let fonts = self.view.fonts.borrow();
         let Some(f) = fonts.as_ref() else { return };
-        let y0 = l.footer_y + 1;
-        let fh = l.footer_h;
+        let (y0, fh) = (l.footer_y, l.footer_h);
+        cv.fill(0, y0, l.w, fh, pal.base);
+        cv.fill(0, y0, l.w, 1, pal.divider);
         let t = Text { dc: cv.dc, font: &f.small };
-        let tb = Text { dc: cv.dc, font: &f.small_b };
         let pad = px(16.0, dpi);
-        // Right side: key hints for the selection.
+        // Right side: secondary keys for the selection (Enter is on the row).
         let hints: Vec<(&str, &str)> = if self.view.actions.borrow().is_some() {
-            vec![("Enter", tr(M::FooterOpen)), ("Esc", tr(M::Cancel))]
+            vec![("Esc", tr(M::Back))]
         } else {
             match self.view.selected_item().map(|i| i.kind) {
-                Some(ItemKind::File | ItemKind::Folder) => {
-                    vec![("Enter", tr(M::FooterOpen)), ("Ctrl+Enter", tr(M::FooterFolder)), ("Tab", tr(M::FooterActions))]
-                }
-                Some(ItemKind::App) => vec![("Enter", tr(M::FooterOpen)), ("Tab", tr(M::FooterActions))],
-                Some(ItemKind::Calc) => vec![("Enter", tr(M::ActCopyValue))],
-                Some(ItemKind::Setting | ItemKind::Web | ItemKind::Command) => vec![("Enter", tr(M::FooterOpen))],
-                _ => vec![],
+                Some(ItemKind::File | ItemKind::Folder) => vec![("Ctrl+Enter", tr(M::FooterFolder)), ("Tab", tr(M::FooterActions))],
+                Some(ItemKind::App) => vec![("Tab", tr(M::FooterActions))],
+                // Rows with no secondary keys (calculator, web, settings,
+                // commands, "no results") still get a hint, so the footer
+                // never sits empty.
+                _ => vec![("Esc", tr(M::Close))],
             }
         };
         let mut x = l.w - pad;
         let lh = t.line_height();
-        let ty = y0 + (fh - lh) / 2;
-        let key_pad = px(5.0, dpi);
         for (key, label) in hints.iter().rev() {
             let lb: Vec<u16> = label.encode_utf16().collect();
-            let kb: Vec<u16> = key.encode_utf16().collect();
-            let lw = t.width(&lb);
-            x -= lw;
-            t.draw(&lb, x, ty, pal.hint);
-            let kw = tb.width(&kb) + 2 * key_pad;
-            x -= px(6.0, dpi) + kw;
-            let kh = tb.line_height() + px(2.0, dpi);
-            let ky = y0 + (fh - kh) / 2;
-            if pal.high_contrast {
-                cv.round_rect_outline(x as f32, ky as f32, kw as f32, kh as f32, px(4.0, dpi) as f32, 1.0, pal.text, 1.0);
-            } else {
-                cv.round_rect(x as f32, ky as f32, kw as f32, kh as f32, px(4.0, dpi) as f32, pal.key_bg, 1.0);
-            }
-            tb.draw(&kb, x + key_pad, ky + (kh - tb.line_height()) / 2, pal.subtext);
-            x -= px(14.0, dpi);
+            x -= t.width(&lb);
+            t.draw(&lb, x, y0 + (fh - lh) / 2, pal.subtext);
+            x -= px(7.0, dpi);
+            x = crate::searchui::draw_keys(cv, &t, key, x, y0, fh, pal.key_text, &pal, false, dpi);
+            x -= px(18.0, dpi);
         }
-        // Left side: transient note, else index status.
         let note = self.view.note.borrow().clone().or_else(|| self.view.status.borrow().clone()).or_else(|| app.footer_status());
         if let Some(n) = note {
             let right = x - px(8.0, dpi);

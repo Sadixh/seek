@@ -24,6 +24,17 @@ pub enum Theme {
     Dark,
 }
 
+/// Accent colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Accent {
+    /// Seek blue, from the logo (default).
+    Seek,
+    /// The Windows accent colour.
+    System,
+    /// A custom colour, 0xRRGGBB.
+    Custom(u32),
+}
+
 /// Row density.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Density {
@@ -75,8 +86,7 @@ pub struct Settings {
     pub show_on_startup: bool,
     // Appearance
     pub theme: Theme,
-    /// `None` = system accent colour; otherwise 0xRRGGBB.
-    pub accent: Option<u32>,
+    pub accent: Accent,
     pub font_scale: u32,
     pub density: Density,
     pub launcher_width: u32,
@@ -147,7 +157,7 @@ impl Default for Settings {
             tray_icon: true,
             show_on_startup: false,
             theme: Theme::System,
-            accent: None,
+            accent: Accent::Seek,
             font_scale: 100,
             density: Density::Comfortable,
             launcher_width: 680,
@@ -314,8 +324,9 @@ impl Settings {
         o.push_str("[appearance]\n");
         o.push_str(&format!("theme = {}\n", enum_str(self.theme, THEMES)));
         match self.accent {
-            Some(c) => o.push_str(&format!("accent = #{c:06X}\n")),
-            None => o.push_str("accent = system\n"),
+            Accent::Seek => o.push_str("accent = seek\n"),
+            Accent::System => o.push_str("accent = system\n"),
+            Accent::Custom(c) => o.push_str(&format!("accent = #{c:06X}\n")),
         }
         o.push_str(&format!("font_scale = {}\n", self.font_scale));
         o.push_str(&format!("density = {}\n", enum_str(self.density, DENSITIES)));
@@ -444,13 +455,15 @@ impl Settings {
                 ("general", "show_on_startup") => boolean!(s.show_on_startup),
                 ("appearance", "theme") => en!(s.theme, THEMES),
                 ("appearance", "accent") => {
-                    if v.eq_ignore_ascii_case("system") {
-                        s.accent = None;
+                    if v.eq_ignore_ascii_case("seek") {
+                        s.accent = Accent::Seek;
+                    } else if v.eq_ignore_ascii_case("system") {
+                        s.accent = Accent::System;
                     } else if let Some(h) = v.strip_prefix('#')
                         && h.len() == 6
                         && let Ok(c) = u32::from_str_radix(h, 16)
                     {
-                        s.accent = Some(c);
+                        s.accent = Accent::Custom(c);
                     } else {
                         bad = true;
                     }
@@ -583,7 +596,7 @@ mod tests {
         let mut s = Settings::default();
         s.index_roots = vec!["C:\\Users\\me".into(), "D:\\".into()];
         s.exclude_paths = vec!["C:\\Users\\me\\AppData".into()];
-        s.accent = Some(0x2F5BEA);
+        s.accent = Accent::Custom(0x2F5BEA);
         s.mode = Mode::Both;
         s.hotkey = "Ctrl+Shift+K".into();
         s.widget_x = -1200;

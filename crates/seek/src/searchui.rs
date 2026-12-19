@@ -5,19 +5,20 @@
 
 use std::cell::{Cell, RefCell};
 
+use seek_core::art::Symbol;
 use seek_core::engine::ResultSet;
 use seek_core::i18n::{M, fmt, tr};
 use seek_core::results::{Action, IconKey, Item, ItemKind};
 use seek_core::settings::Density;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{DT_END_ELLIPSIS, DT_PATH_ELLIPSIS, InvalidateRect, ScreenToClient};
-use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, EM_GETSEL, EM_LIMITTEXT, EM_REPLACESEL, EM_SETCUEBANNER, EM_SETSEL, ODS_SELECTED, WM_MOUSELEAVE};
+use windows_sys::Win32::Graphics::Gdi::{DT_END_ELLIPSIS, InvalidateRect, ScreenToClient};
+use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, EM_GETSEL, EM_LIMITTEXT, EM_REPLACESEL, EM_SETSEL, ODS_SELECTED, WM_MOUSELEAVE};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::app::{Host, app};
-use crate::gfx::{Canvas, Font, Text, draw_marked, ui_face};
+use crate::gfx::{Canvas, Font, Text, display_face, draw_marked, ui_face};
 use crate::icons::glyph_for;
 use crate::shell::Exec;
 use crate::util::{loword, lparam_xy, px, w};
@@ -129,6 +130,24 @@ pub struct Fonts {
     pub small_b: Font,
 }
 
+impl Fonts {
+    /// Fonts for the search views at `dpi`, with the query in `query_dip`.
+    pub fn new(dpi: u32, query_dip: f32) -> Fonts {
+        let s = app().settings();
+        let k = s.font_scale.clamp(80, 160) as f32 / 100.0;
+        let face = ui_face();
+        let f = |dip: f32, wt: i32| Font::new(face, px(dip * k, dpi), wt);
+        Fonts {
+            query: Font::new(display_face(), px(query_dip * k, dpi), 400),
+            title: f(14.0, 400),
+            title_b: f(14.0, 600),
+            sub: f(12.0, 400),
+            small: f(12.0, 400),
+            small_b: f(12.0, 600),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Metrics {
     pub dpi: u32,
@@ -232,8 +251,6 @@ impl View {
             let tag = self.kind as usize;
             SetWindowSubclass(edit, Some(edit_proc), 1, tag);
             SetWindowSubclass(list, Some(list_proc), 2, tag);
-            let cue = w(if self.kind == ViewKind::Launcher { tr(M::SearchPlaceholder) } else { tr(M::WidgetPlaceholder) });
-            SendMessageW(edit, EM_SETCUEBANNER, 1, cue.as_ptr() as LPARAM);
             SendMessageW(edit, EM_LIMITTEXT, 1024, 0);
         }
         // Screen readers: name the search box and the results list.
@@ -245,14 +262,11 @@ impl View {
     pub fn update_metrics(&self, dpi: u32, query_dip: f32) {
         let s = app().settings();
         let k = s.font_scale.clamp(80, 160) as f32 / 100.0;
-        let face = ui_face();
-        let f = |dip: f32, wt: i32| Font::new(face, px(dip * k, dpi), wt);
         let compact = s.density == Density::Compact;
-        let fonts =
-            Fonts { query: f(query_dip, 400), title: f(14.5, 400), title_b: f(14.5, 600), sub: f(12.0, 400), small: f(12.0, 400), small_b: f(11.5, 600) };
-        let row_dip = if compact { 36.0 } else { 50.0 };
+        let fonts = Fonts::new(dpi, query_dip);
+        let row_dip = if compact { 36.0 } else { 48.0 };
         let m =
-            Metrics { dpi, row_h: px(row_dip * k.max(1.0), dpi), icon: px(if compact { 20.0 } else { 28.0 }, dpi), inset: px(8.0, dpi), two_line: !compact };
+            Metrics { dpi, row_h: px(row_dip * k.max(1.0), dpi), icon: px(if compact { 20.0 } else { 32.0 }, dpi), inset: px(6.0, dpi), two_line: !compact };
         // SAFETY: valid windows and fonts; WM_SETFONT does not take ownership.
         unsafe {
             SendMessageW(self.edit.get(), WM_SETFONT, fonts.query.h as WPARAM, 1);
@@ -705,6 +719,26 @@ impl View {
         }
     }
 
+    fn draw_placeholder(&self, hwnd: HWND) {
+        let fonts = self.fonts.borrow();
+        let Some(f) = fonts.as_ref() else { return };
+        let text = if self.kind == ViewKind::Launcher { tr(M::SearchPlaceholder) } else { tr(M::WidgetPlaceholder) };
+        let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        // SAFETY: our own control; the DC is released below.
+        unsafe {
+            SendMessageW(hwnd, windows_sys::Win32::UI::Controls::EM_GETRECT, 0, &mut rc as *mut RECT as LPARAM);
+            HideCaret(hwnd);
+            let dc = windows_sys::Win32::Graphics::Gdi::GetDC(hwnd);
+            windows_sys::Win32::Graphics::Gdi::SetBkMode(dc, windows_sys::Win32::Graphics::Gdi::TRANSPARENT as i32);
+            let b: Vec<u16> = text.encode_utf16().collect();
+            let t = Text { dc, font: &f.query };
+            let n = t.fit(&b, rc.right - rc.left);
+            t.draw(&b[..n], rc.left, rc.top, app().palette().hint);
+            windows_sys::Win32::Graphics::Gdi::ReleaseDC(hwnd, dc);
+            ShowCaret(hwnd);
+        }
+    }
+
     /// Shows a short note in the footer.
     pub fn flash(&self, s: &str) {
         *self.note.borrow_mut() = Some(s.to_string());
@@ -732,6 +766,7 @@ impl View {
             }
             let owner = GetParent(self.edit.get());
             app().menu_open.set(true);
+            app().prepare_menu();
             let c = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, owner, std::ptr::null());
             app().menu_open.set(false);
             DestroyMenu(m);
@@ -768,15 +803,13 @@ impl View {
         let hover = self.hover.get() == i as i32 && !selected;
         cv.fill(0, 0, wd, ht, pal.bg);
         let inset = m.inset as f32;
-        let vpad = px(2.0, dpi) as f32;
-        let radius = px(7.0, dpi) as f32;
+        let vpad = px(1.5, dpi) as f32;
+        let radius = px(8.0, dpi) as f32;
         if selected {
             if pal.high_contrast {
                 cv.fill(0, 0, wd, ht, pal.sel_bg);
             } else {
                 cv.round_rect(inset, vpad, wd as f32 - 2.0 * inset, ht as f32 - 2.0 * vpad, radius, pal.sel_bg, 1.0);
-                let bar_h = (ht as f32 * 0.38).round();
-                cv.round_rect(inset + px(1.0, dpi) as f32, (ht as f32 - bar_h) / 2.0, px(3.0, dpi) as f32, bar_h, px(1.5, dpi) as f32, pal.accent, 1.0);
             }
         } else if hover && !pal.high_contrast {
             cv.round_rect(inset, vpad, wd as f32 - 2.0 * inset, ht as f32 - 2.0 * vpad, radius, pal.hover_bg, 1.0);
@@ -793,10 +826,7 @@ impl View {
             let label: Vec<u16> = a.label().encode_utf16().collect();
             let lh = tn.line_height();
             tn.draw(&label, pad, (ht - lh) / 2, text_rgb);
-            let keys: Vec<u16> = a.keys().encode_utf16().collect();
-            let kw = tsm.width(&keys);
-            let klh = tsm.line_height();
-            tsm.draw(&keys, wd - pad - kw, (ht - klh) / 2, if selected { sub_rgb } else { pal.hint });
+            draw_keys(cv, &tsm, a.keys(), wd - pad, 0, ht, if selected { pal.accent } else { pal.key_text }, &pal, selected, dpi);
         } else {
             let items = self.items.borrow();
             let Some(it) = items.get(i) else { return };
@@ -805,6 +835,7 @@ impl View {
             let ix = pad;
             let iy = (ht - isz) / 2;
             let img = match &it.icon {
+                IconKey::Glyph(seek_core::results::Glyph::Seek) if !pal.high_contrast => app.icons.brand(isz),
                 IconKey::Glyph(_) => None,
                 k => app.icons.get(k, isz),
             };
@@ -815,45 +846,50 @@ impl View {
                     cv.blit(ix, iy, g.w, g.h, &g.bgra);
                 }
             }
-            // Right-hand label.
-            let label = if it.pinned { tr(M::KindPinned) } else { kind_label(it) };
-            let lw16: Vec<u16> = label.encode_utf16().collect();
-            let lw = if label.is_empty() { 0 } else { tsm.width(&lw16) };
-            let right = wd - pad - lw;
-            if lw > 0 {
-                let klh = tsm.line_height();
-                tsm.draw(&lw16, right, (ht - klh) / 2, if selected { sub_rgb } else { pal.hint });
+            // Right-hand side: the Enter action on the selected row, a pin
+            // on pinned rows.
+            let mut right = wd - pad;
+            if selected && it.kind != ItemKind::Info {
+                let label = primary_label(it);
+                let ssz = px(14.0, dpi);
+                let sym = app.icons.symbol(Symbol::Enter, ssz, pal.accent);
+                right -= ssz;
+                cv.blit(right, (ht - ssz) / 2, ssz, ssz, &sym.bgra);
+                let lb: Vec<u16> = label.encode_utf16().collect();
+                let lw = tsm.width(&lb);
+                right -= lw + px(6.0, dpi);
+                tsm.draw(&lb, right, (ht - tsm.line_height()) / 2, pal.accent);
+            } else if it.pinned {
+                let ssz = px(14.0, dpi);
+                let sym = app.icons.symbol(Symbol::Pin, ssz, pal.hint);
+                right -= ssz;
+                cv.blit(right, (ht - ssz) / 2, ssz, ssz, &sym.bgra);
             }
             let tx = ix + isz + px(12.0, dpi);
-            let tmax = (right - px(14.0, dpi) - tx).max(0);
+            let tmax = (right - px(16.0, dpi) - tx).max(0);
             let lh = tn.line_height();
             let slh = ts.line_height();
             let title_rgb = if it.kind == ItemKind::Info { sub_rgb } else { text_rgb };
+            let is_path = matches!(it.kind, ItemKind::File | ItemKind::Folder);
+            let sub = |max: i32| if is_path { crate::places::fit(&it.subtitle, &ts, max) } else { it.subtitle.clone() };
             if m.two_line && !it.subtitle.is_empty() {
                 let gap = px(1.0, dpi);
                 let ty = (ht - (lh + slh + gap)) / 2;
-                draw_marked(dc, &it.title, &it.highlight, tx, ty, tmax, &fonts.title, &fonts.title_b, title_rgb, if selected { pal.mark } else { pal.accent });
-                let flags = if matches!(it.kind, ItemKind::File | ItemKind::Folder) { DT_PATH_ELLIPSIS } else { DT_END_ELLIPSIS };
-                ts.draw_in(&it.subtitle, RECT { left: tx, top: ty + lh + gap, right: tx + tmax, bottom: ty + lh + gap + slh }, sub_rgb, flags);
+                draw_marked(dc, &it.title, &it.highlight, tx, ty, tmax, &fonts.title, &fonts.title_b, title_rgb, title_rgb);
+                ts.draw_in(&sub(tmax), RECT { left: tx, top: ty + lh + gap, right: tx + tmax, bottom: ty + lh + gap + slh }, sub_rgb, DT_END_ELLIPSIS);
             } else {
                 let ty = (ht - lh) / 2;
-                let used = draw_marked(
-                    dc,
-                    &it.title,
-                    &it.highlight,
-                    tx,
-                    ty,
-                    tmax,
-                    &fonts.title,
-                    &fonts.title_b,
-                    title_rgb,
-                    if selected { pal.mark } else { pal.accent },
-                );
+                let used = draw_marked(dc, &it.title, &it.highlight, tx, ty, tmax, &fonts.title, &fonts.title_b, title_rgb, title_rgb);
                 if !it.subtitle.is_empty() {
                     let sx = tx + used + px(10.0, dpi);
                     if sx < tx + tmax {
-                        let flags = if matches!(it.kind, ItemKind::File | ItemKind::Folder) { DT_PATH_ELLIPSIS } else { DT_END_ELLIPSIS };
-                        ts.draw_in(&it.subtitle, RECT { left: sx, top: (ht - slh) / 2, right: tx + tmax, bottom: (ht - slh) / 2 + slh }, sub_rgb, flags);
+                        let room = tx + tmax - sx;
+                        ts.draw_in(
+                            &sub(room),
+                            RECT { left: sx, top: (ht - slh) / 2, right: tx + tmax, bottom: (ht - slh) / 2 + slh },
+                            sub_rgb,
+                            DT_END_ELLIPSIS,
+                        );
                     }
                 }
             }
@@ -869,14 +905,53 @@ impl View {
             let t0 = top as f32 / total as f32 * list_h;
             let t1 = (top + vis) as f32 / total as f32 * list_h;
             let row_y = ((i as i64 - top as i64) * ht as i64) as f32;
+            let tw = px(3.0, dpi) as f32;
             let (a, b) = ((t0 - row_y).max(0.0), (t1 - row_y).min(ht as f32));
             if b > a {
-                let tw = px(3.0, dpi) as f32;
-                cv.round_rect(wd as f32 - tw - px(2.0, dpi) as f32, a, tw, b - a, 0.0, pal.border, 1.0);
+                cv.round_rect(wd as f32 - tw - px(1.0, dpi) as f32, a, tw, b - a, 0.0, pal.field_hover, 1.0);
             }
         }
         cv.present(dis.hDC, rc.left, rc.top);
     }
+}
+
+/// Label of the Enter action for a result.
+fn primary_label(it: &Item) -> &'static str {
+    match &it.action {
+        Action::Copy(_) => tr(M::FooterCopyValue),
+        Action::Run { target, .. } if target.starts_with("http") => tr(M::FooterSearch),
+        Action::Command(_) => tr(M::FooterRun),
+        _ => tr(M::FooterOpen),
+    }
+}
+
+/// Draws a shortcut such as "Ctrl+Enter" as key caps, right-aligned at
+/// `right` and vertically centred in the band `y..y + h`. Returns the
+/// left edge of the drawn caps.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_keys(cv: &mut Canvas, t: &Text, keys: &str, right: i32, y: i32, h: i32, ink: u32, pal: &crate::theme::Palette, on_sel: bool, dpi: u32) -> i32 {
+    let kp = px(5.0, dpi);
+    let kh = t.line_height() + px(3.0, dpi);
+    let ky = y + (h - kh) / 2;
+    let mut x = right;
+    let cap_bg = if on_sel { crate::theme::mix(pal.sel_bg, pal.accent, 0.12) } else { pal.key_bg };
+    for k in keys.rsplit('+') {
+        let kb: Vec<u16> = k.encode_utf16().collect();
+        let kw = (t.width(&kb) + 2 * kp).max(kh);
+        x -= kw;
+        if pal.high_contrast {
+            cv.round_rect_outline(x as f32, ky as f32, kw as f32, kh as f32, px(4.0, dpi) as f32, 1.0, ink, 1.0);
+        } else {
+            // A hairline edge keeps the cap legible on any surface.
+            let edge = crate::theme::mix(cap_bg, pal.text, if pal.dark { 0.10 } else { 0.14 });
+            let r = px(4.0, dpi) as f32;
+            cv.round_rect(x as f32, ky as f32, kw as f32, kh as f32, r, edge, 1.0);
+            cv.round_rect(x as f32 + 1.0, ky as f32 + 1.0, kw as f32 - 2.0, kh as f32 - 2.0, r - 1.0, cap_bg, 1.0);
+        }
+        t.draw(&kb, x + (kw - t.width(&kb)) / 2, ky + (kh - t.line_height()) / 2, ink);
+        x -= px(3.0, dpi);
+    }
+    x + px(3.0, dpi)
 }
 
 /// Localised kind label.
@@ -963,6 +1038,19 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 return 0;
             }
         }
+        WM_PAINT => {
+            // Default painting, then the placeholder in the theme's hint
+            // colour (the system cue banner is too faint on dark themes).
+            // SAFETY: default processing, then drawing on our own control.
+            let r = unsafe { DefSubclassProc(hwnd, msg, wp, lp) };
+            // SAFETY: plain query on our own control.
+            if unsafe { GetWindowTextLengthW(hwnd) } == 0
+                && let Some(v) = view_of(tag)
+            {
+                v.draw_placeholder(hwnd);
+            }
+            return r;
+        }
         WM_TIMER if wp == TIMER_ANNOUNCE => {
             // SAFETY: our own timer.
             unsafe { KillTimer(hwnd, TIMER_ANNOUNCE) };
@@ -974,7 +1062,18 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         _ => {}
     }
     // SAFETY: default processing for the subclassed control.
-    unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
+    let r = unsafe { DefSubclassProc(hwnd, msg, wp, lp) };
+    // The edit control also draws outside WM_PAINT (focus, selection,
+    // text changes); repaint so the placeholder survives while it is empty.
+    let redraws = matches!(msg, WM_SETFOCUS | WM_KILLFOCUS | WM_SETTEXT | WM_ENABLE | WM_SETFONT | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_CHAR | WM_KEYDOWN)
+        || msg == EM_SETSEL
+        || msg == EM_REPLACESEL;
+    // SAFETY: plain query on our own control.
+    if redraws && unsafe { GetWindowTextLengthW(hwnd) } == 0 {
+        // SAFETY: repaint request on our own control.
+        unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
+    }
+    r
 }
 
 unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, tag: usize) -> LRESULT {

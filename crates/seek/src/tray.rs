@@ -40,13 +40,13 @@ impl Tray {
     }
 
     fn load_icon(&self) -> HICON {
-        // Resource 3 is the light glyph for dark taskbars, 2 the dark glyph.
-        let id = if crate::theme::taskbar_dark() || crate::theme::high_contrast() { 3usize } else { 2 };
+        // The full-colour logo reads well on light and dark taskbars alike.
+        let id = crate::util::res_id(1);
         let mut h: HICON = std::ptr::null_mut();
         // SAFETY: loads an icon resource from this module at small size.
         unsafe {
-            if LoadIconMetric(hinstance(), id as *const u16, LIM_SMALL, &mut h) < 0 {
-                h = LoadIconW(hinstance(), std::ptr::dangling::<u16>());
+            if LoadIconMetric(hinstance(), id, LIM_SMALL, &mut h) < 0 {
+                h = LoadIconW(hinstance(), id);
             }
         }
         let old = self.icon.replace(h);
@@ -168,6 +168,7 @@ impl Tray {
             add(CMD_QUIT, tr(M::TrayQuit), 0);
             SetForegroundWindow(a.main);
             a.menu_open.set(true);
+            a.prepare_menu();
             let c = TrackPopupMenuEx(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, x, y, a.main, std::ptr::null());
             a.menu_open.set(false);
             PostMessageW(a.main, WM_NULL, 0, 0);

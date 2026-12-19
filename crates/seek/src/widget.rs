@@ -47,7 +47,6 @@ pub struct Widget {
     active: Cell<bool>,
     canvas: RefCell<Option<Canvas>>,
     drop_canvas: RefCell<Option<Canvas>>,
-    mark: RefCell<Option<(i32, u32, Vec<u8>)>>,
     classes: Cell<bool>,
 }
 
@@ -91,7 +90,6 @@ impl Widget {
             active: Cell::new(false),
             canvas: RefCell::new(None),
             drop_canvas: RefCell::new(None),
-            mark: RefCell::new(None),
             classes: Cell::new(false),
         }
     }
@@ -239,7 +237,6 @@ impl Widget {
         };
         self.dpi.set(dpi);
         self.view.update_metrics(dpi, q);
-        *self.mark.borrow_mut() = None;
     }
 
     fn default_pos(&self, s: &Settings) -> (i32, i32) {
@@ -512,19 +509,6 @@ impl Widget {
         }
     }
 
-    fn mark_image(&self, size: i32, color: u32) -> Vec<u8> {
-        let mut m = self.mark.borrow_mut();
-        if let Some((s, c, img)) = &*m
-            && *s == size
-            && *c == color
-        {
-            return img.clone();
-        }
-        let img = seek_core::art::mark(size as usize, color).to_bgra_premul();
-        *m = Some((size, color, img.clone()));
-        img
-    }
-
     fn paint_bar(&self, hdc: HDC) {
         let s = app().settings();
         let (w, h) = self.metrics(&s);
@@ -533,22 +517,29 @@ impl Widget {
             *slot = Canvas::new(w, h);
         }
         let Some(cv) = slot.as_mut() else { return };
-        let pal = app().palette();
+        let a = app();
+        let pal = a.palette();
         let dpi = self.dpi.get().max(96);
         cv.fill(0, 0, w, h, pal.bg);
-        let ms = (h as f32 * 0.42).round() as i32;
-        let img = self.mark_image(ms, pal.accent);
-        let mx = if self.collapsed.get() { (w - ms) / 2 } else { (h - ms) / 2 };
-        cv.blit(mx, (h - ms) / 2, ms, ms, &img);
+        let ms = (h as f32 * 0.5).round() as i32;
+        let mx = if self.collapsed.get() { (w - ms) / 2 } else { (h - ms) / 2 + px(2.0, dpi) };
+        match a.icons.brand(ms).filter(|_| !pal.high_contrast) {
+            Some(img) => cv.blit(mx, (h - ms) / 2, img.w, img.h, &img.bgra),
+            None => {
+                let img = a.icons.symbol(seek_core::art::Symbol::Search, ms, pal.text);
+                cv.blit(mx, (h - ms) / 2, img.w, img.h, &img.bgra);
+            }
+        }
         if !self.collapsed.get() && !s.widget_locked {
             // Grip: two columns of dots, a hint that the bar can be dragged.
-            let r = px(1.5, dpi) as f32;
-            let gx = (w - px(14.0, dpi)) as f32;
+            let r = px(1.4, dpi) as f32;
+            let step = px(4.5, dpi) as f32;
+            let gx = (w - px(16.0, dpi)) as f32;
             for row in -1..=1 {
                 for col in 0..2 {
-                    let cx = gx + col as f32 * px(5.0, dpi) as f32;
-                    let cy = h as f32 / 2.0 + row as f32 * px(5.0, dpi) as f32;
-                    cv.round_rect(cx - r, cy - r, 2.0 * r, 2.0 * r, r, pal.hint, 1.0);
+                    let cx = gx + col as f32 * step;
+                    let cy = h as f32 / 2.0 + row as f32 * step;
+                    cv.round_rect(cx - r, cy - r, 2.0 * r, 2.0 * r, r, pal.field_hover, 1.0);
                 }
             }
         }
@@ -601,6 +592,7 @@ impl Widget {
             add(MENU_SETTINGS, tr(M::TraySettings), false);
             add(MENU_HIDE, tr(M::CmdToggleWidget), false);
             a.menu_open.set(true);
+            app().prepare_menu();
             let c = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, self.bar.get(), std::ptr::null());
             a.menu_open.set(false);
             DestroyMenu(m);

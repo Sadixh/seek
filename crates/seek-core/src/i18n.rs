@@ -95,8 +95,25 @@ messages! {
     // Footer
     FooterOpen = "Open";
     FooterActions = "Actions";
-    FooterFolder = "Folder";
+    FooterFolder = "Open folder";
     FooterCopy = "Copy path";
+    FooterCopyValue = "Copy";
+    FooterSearch = "Search";
+    FooterRun = "Run";
+    Back = "Back";
+    // Launcher before typing
+    HeaderPinnedRecent = "Pinned and recent";
+    TipsTitle = "Type to search your PC";
+    TipApps = "Open an app";
+    TipAppsExample = "notepad";
+    TipFiles = "Find files and folders";
+    TipFilesExample = "invoice 2024";
+    TipCalc = "Calculate and convert";
+    TipCalcExample = "15% of 80";
+    TipSettings = "Change a Windows setting";
+    TipSettingsExample = "bluetooth";
+    TipWeb = "Search the web";
+    TipWebExample = "web: weather";
     // Tray
     TrayOpen = "Open Seek";
     TrayWidget = "Desktop widget";
@@ -116,7 +133,7 @@ messages! {
     SecPrivacy = "Privacy";
     SecAbout = "About";
     SetStartWithWindows = "Start Seek when I sign in to Windows";
-    SetMode = "Interface";
+    SetMode = "Open Seek with";
     ModeLauncher = "Launcher (shortcut)";
     ModeWidget = "Desktop widget";
     ModeBoth = "Launcher and desktop widget";
@@ -128,8 +145,15 @@ messages! {
     ThemeLight = "Light";
     ThemeDark = "Dark";
     SetAccent = "Accent colour";
+    AccentSeek = "Seek blue";
     AccentSystem = "Windows accent colour";
-    AccentCustom = "Custom (#RRGGBB)";
+    AccentCustom = "Custom colour";
+    SetCustomColor = "Custom colour (#RRGGBB)";
+    On = "On";
+    Off = "Off";
+    ListEmpty = "Nothing added yet";
+    FolderNameHint = "Folder name";
+    SetMatching = "Matching and web search";
     SetFontScale = "Text size";
     SetDensity = "Density";
     DensityComfortable = "Comfortable";
@@ -152,6 +176,7 @@ messages! {
     QueryClear = "Start with an empty search";
     QueryKeep = "Keep the last search, selected";
     SetHideOnFocusLoss = "Hide when another window is activated";
+    SetShowWidget = "Show the desktop widget";
     SetWidgetWidth = "Width";
     SetWidgetSize = "Size";
     SizeSmall = "Small";
@@ -222,7 +247,6 @@ messages! {
     Restore = "Restore defaults";
     RestoreConfirm = "Restore all settings to their defaults?";
     Saved = "Settings saved";
-    WidgetOffNote = "The desktop widget is off. Turn it on in General › Interface.";
     InvalidUrl = "Enter an https:// address that contains {query} once.";
     InvalidColor = "Use the form #RRGGBB, for example #2F5BEA.";
     InvalidName = "Enter a folder name without \\ or /.";

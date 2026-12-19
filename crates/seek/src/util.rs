@@ -124,6 +124,12 @@ pub fn loword(v: usize) -> u16 {
     (v & 0xFFFF) as u16
 }
 
+/// MAKEINTRESOURCE: a resource id passed where a name pointer is expected.
+#[inline]
+pub fn res_id(id: u16) -> *const u16 {
+    id as usize as *const u16
+}
+
 #[inline]
 pub fn hiword(v: usize) -> u16 {
     ((v >> 16) & 0xFFFF) as u16

@@ -109,6 +109,8 @@ pub struct App {
     pub tray: Tray,
     pub settings_ui: SettingsUi,
     pub menu_open: Cell<bool>,
+    /// Theme last applied to popup menus (0 = not yet).
+    menu_mode: Cell<u8>,
     pub hotkey: RefCell<HotkeyState>,
     palette: Cell<Palette>,
     edit_brush: Cell<HBRUSH>,
@@ -236,6 +238,7 @@ impl App {
             tray: Tray::new(),
             settings_ui: SettingsUi::new(),
             menu_open: Cell::new(false),
+            menu_mode: Cell::new(0),
             hotkey: RefCell::new(HotkeyState::default()),
             palette: Cell::new(theme::palette(&settings)),
             edit_brush: Cell::new(std::ptr::null_mut()),
@@ -284,6 +287,22 @@ impl App {
         self.palette.get()
     }
 
+    /// Matches popup menus to the current theme; called just before a menu
+    /// opens, so startup pays nothing for it.
+    pub fn prepare_menu(&self) {
+        let p = self.palette();
+        let mode = if p.high_contrast {
+            1
+        } else if p.dark {
+            2
+        } else {
+            3
+        };
+        if self.menu_mode.replace(mode) != mode {
+            theme::set_menu_mode(p.dark, p.high_contrast);
+        }
+    }
+
     pub fn widget_view(&self) -> Option<&View> {
         self.widget.exists().then_some(&self.widget.view)
     }
@@ -329,6 +348,7 @@ impl App {
         if self.widget.exists() {
             self.widget.restyle();
         }
+        self.settings_ui.restyle();
         self.tray.update_icon();
     }
 

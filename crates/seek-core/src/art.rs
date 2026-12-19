@@ -1,5 +1,5 @@
-//! A tiny anti-aliased vector painter for Seek's own artwork: the logo,
-//! tray glyphs and result-kind glyphs. Shapes are signed distance
+//! A tiny anti-aliased vector painter for Seek's own artwork: result-kind
+//! glyphs, section icons and the high-contrast magnifier. Shapes are signed distance
 //! functions; coverage is the analytic 1-pixel ramp of the distance, which
 //! gives clean edges at every size without supersampling.
 //!
@@ -118,6 +118,8 @@ pub enum Shape {
     },
     /// Pixels inside `a` but not inside `b`.
     Minus(std::boxed::Box<Shape>, std::boxed::Box<Shape>),
+    /// Outline of width `w` centred on another shape's edge.
+    Stroke(std::boxed::Box<Shape>, f32),
     Union(Vec<Shape>),
 }
 
@@ -165,6 +167,7 @@ impl Shape {
                 sd_round_rect(lx, ly, -hw, -hh, *hw, *hh, *r)
             }
             Shape::Minus(a, b) => a.dist(x, y).max(-b.dist(x, y)),
+            Shape::Stroke(a, w) => a.dist(x, y).abs() - w * 0.5,
             Shape::Union(v) => v.iter().map(|s| s.dist(x, y)).fold(f32::INFINITY, f32::min),
         }
     }
@@ -182,6 +185,12 @@ impl Canvas {
     /// A transparent canvas.
     pub fn new(w: usize, h: usize) -> Canvas {
         Canvas { w, h, px: vec![Rgba(0.0, 0.0, 0.0, 0.0); w * h] }
+    }
+
+    /// A canvas from premultiplied pixels (row-major, `w * h` of them).
+    pub fn from_pixels(w: usize, h: usize, px: Vec<Rgba>) -> Canvas {
+        assert_eq!(px.len(), w * h);
+        Canvas { w, h, px }
     }
 
     /// Composites another canvas at (`x`, `y`) (source-over, clipped).
@@ -253,63 +262,20 @@ impl Canvas {
     }
 }
 
-/// Brand colours.
+/// Brand colours, sampled from the official logo (see `tools/icongen`).
 pub mod brand {
-    /// Tile gradient start (top-left).
-    pub const TILE_A: u32 = 0x4F7BFF;
-    /// Tile gradient end (bottom-right).
-    pub const TILE_B: u32 = 0x2443D6;
-    /// Accent for light surfaces.
-    pub const ACCENT_LIGHT: u32 = 0x2F5BEA;
+    /// Deep blue of the logo's lens (top right).
+    pub const DEEP: u32 = 0x0C55EB;
+    /// Light blue of the logo's lens (bottom left).
+    pub const LIGHT: u32 = 0x4090FB;
+    /// Accent for light surfaces (4.5:1 or better on white).
+    pub const ACCENT_LIGHT: u32 = 0x1456E6;
     /// Accent for dark surfaces.
-    pub const ACCENT_DARK: u32 = 0x7C9BFF;
+    pub const ACCENT_DARK: u32 = 0x6FA4FF;
 }
 
-/// The magnifier mark in a unit square scaled to `s` pixels: ring, handle
-/// and the inner "target" dot. `weight` scales stroke widths (small sizes
-/// need relatively heavier strokes to stay legible).
-fn lens(s: f32, ox: f32, oy: f32, weight: f32) -> (Shape, Shape) {
-    let cx = ox + s * 0.44;
-    let cy = oy + s * 0.44;
-    let r = s * 0.215;
-    let ring_w = (s * 0.085 * weight).max(1.3);
-    let handle_w = (s * 0.11 * weight).max(1.5);
-    let a = std::f32::consts::FRAC_1_SQRT_2;
-    let ring = Shape::Ring { cx, cy, r, w: ring_w };
-    let handle = Shape::Capsule { ax: cx + (r + ring_w * 0.35) * a, ay: cy + (r + ring_w * 0.35) * a, bx: ox + s * 0.775, by: oy + s * 0.775, w: handle_w };
-    let dot = Shape::Circle { cx, cy, r: (s * 0.06 * weight).max(0.9) };
-    (Shape::Union(vec![ring, handle]), dot)
-}
-
-/// Renders the app icon (tile + white lens) at `size` pixels.
-pub fn logo(size: usize) -> Canvas {
-    let s = size as f32;
-    let mut c = Canvas::new(size, size);
-    // Small sizes use the full square; larger ones keep a margin like other
-    // Windows app icons.
-    let m = if size <= 24 { 0.0 } else { s * 0.04 };
-    let tile = Shape::RoundRect { x0: m, y0: m, x1: s - m, y1: s - m, r: (s - 2.0 * m) * 0.24 };
-    c.fill(&tile, Paint::Linear { p0: (m, m), p1: (s - m, s - m), c0: Rgba::hex(brand::TILE_A), c1: Rgba::hex(brand::TILE_B) });
-    // Soft top highlight.
-    if size >= 32 {
-        let hl = Shape::RoundRect { x0: m, y0: m, x1: s - m, y1: s * 0.5, r: (s - 2.0 * m) * 0.24 };
-        c.fill(&hl, Paint::Linear { p0: (0.0, m), p1: (0.0, s * 0.5), c0: Rgba::hexa(0xFFFFFF, 0.10), c1: Rgba::hexa(0xFFFFFF, 0.0) });
-    }
-    let weight = if size <= 20 {
-        1.25
-    } else if size <= 32 {
-        1.1
-    } else {
-        1.0
-    };
-    let inner = s - 2.0 * m;
-    let (mark, dot) = lens(inner * 0.92, m + inner * 0.06, m + inner * 0.06, weight);
-    c.fill(&mark, Paint::Solid(Rgba::hex(0xFFFFFF)));
-    c.fill(&dot, Paint::Solid(Rgba::hexa(0xFFFFFF, 0.85)));
-    c
-}
-
-/// Renders the monochrome tray / glyph mark in `color` at `size` pixels.
+/// A monochrome magnifier in `color` at `size` pixels, for high-contrast
+/// themes where the full-colour logo is not appropriate.
 pub fn mark(size: usize, color: u32) -> Canvas {
     let s = size as f32;
     let mut c = Canvas::new(size, size);
@@ -320,9 +286,14 @@ pub fn mark(size: usize, color: u32) -> Canvas {
     } else {
         1.05
     };
-    let (m, dot) = lens(s * 1.02, -s * 0.0, -s * 0.0, weight);
-    c.fill(&m, Paint::Solid(Rgba::hex(color)));
-    c.fill(&dot, Paint::Solid(Rgba::hex(color)));
+    let cx = s * 0.44;
+    let r = s * 0.24;
+    let ring_w = (s * 0.09 * weight).max(1.3);
+    let handle_w = (s * 0.11 * weight).max(1.5);
+    let a = std::f32::consts::FRAC_1_SQRT_2;
+    let ring = Shape::Ring { cx, cy: cx, r, w: ring_w };
+    let handle = Shape::Capsule { ax: cx + (r + ring_w * 0.35) * a, ay: cx + (r + ring_w * 0.35) * a, bx: s * 0.86, by: s * 0.86, w: handle_w };
+    c.fill(&Shape::Union(vec![ring, handle]), Paint::Solid(Rgba::hex(color)));
     c
 }
 
@@ -346,7 +317,8 @@ pub fn glyph(kind: GlyphKind, size: usize, tile: u32, ink: u32) -> Canvas {
     let s = size as f32;
     let mut c = Canvas::new(size, size);
     if kind == GlyphKind::Seek {
-        return logo(size);
+        // The UI draws the logo itself (from the icon resource).
+        return mark(size, ink);
     }
     c.fill(&Shape::RoundRect { x0: 0.0, y0: 0.0, x1: s, y1: s, r: s * 0.26 }, Paint::Solid(Rgba::hex(tile)));
     let ink = Paint::Solid(Rgba::hex(ink));
@@ -413,6 +385,98 @@ pub fn glyph(kind: GlyphKind, size: usize, tile: u32, ink: u32) -> Canvas {
     c
 }
 
+/// Monochrome UI symbols (line icons).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Symbol {
+    /// The Enter key (return arrow).
+    Enter,
+    ChevronDown,
+    ChevronRight,
+    Pin,
+    Check,
+    Search,
+    Gear,
+    /// Half-filled circle (appearance / theme).
+    Contrast,
+    /// A small search bar (the desktop widget).
+    Widget,
+    Sliders,
+    Folder,
+    Shield,
+    Info,
+    Plus,
+    Close,
+}
+
+/// Renders `sym` in `color` at `size` pixels with strokes about 1/12 of
+/// the size (never thinner than 1.25 px).
+pub fn symbol(sym: Symbol, size: usize, color: u32) -> Canvas {
+    let s = size as f32;
+    let mut c = Canvas::new(size, size);
+    let w = (s * 0.085).max(1.25);
+    let p = |x: f32, y: f32| (x * s, y * s);
+    let line = |a: (f32, f32), b: (f32, f32)| Shape::Capsule { ax: a.0, ay: a.1, bx: b.0, by: b.1, w };
+    let poly = |pts: &[(f32, f32)]| Shape::Union(pts.windows(2).map(|q| line(p(q[0].0, q[0].1), p(q[1].0, q[1].1))).collect());
+    let ring = |cx: f32, cy: f32, r: f32| Shape::Ring { cx: cx * s, cy: cy * s, r: r * s, w };
+    let disc = |cx: f32, cy: f32, r: f32| Shape::Circle { cx: cx * s, cy: cy * s, r: r * s };
+    let bx = std::boxed::Box::new;
+    let shape = match sym {
+        Symbol::Enter => Shape::Union(vec![poly(&[(0.78, 0.2), (0.78, 0.6), (0.22, 0.6)]), poly(&[(0.4, 0.42), (0.22, 0.6), (0.4, 0.78)])]),
+        Symbol::ChevronDown => poly(&[(0.26, 0.38), (0.5, 0.62), (0.74, 0.38)]),
+        Symbol::ChevronRight => poly(&[(0.38, 0.26), (0.62, 0.5), (0.38, 0.74)]),
+        Symbol::Check => poly(&[(0.2, 0.52), (0.41, 0.73), (0.8, 0.3)]),
+        Symbol::Plus => Shape::Union(vec![poly(&[(0.5, 0.2), (0.5, 0.8)]), poly(&[(0.2, 0.5), (0.8, 0.5)])]),
+        Symbol::Close => Shape::Union(vec![poly(&[(0.27, 0.27), (0.73, 0.73)]), poly(&[(0.73, 0.27), (0.27, 0.73)])]),
+        Symbol::Pin => {
+            let a = std::f32::consts::FRAC_PI_4;
+            Shape::Union(vec![
+                Shape::Stroke(bx(Shape::Box { cx: 0.6 * s, cy: 0.4 * s, hw: 0.13 * s, hh: 0.2 * s, angle: a, r: 0.05 * s }), w),
+                poly(&[(0.28, 0.48), (0.52, 0.72)]),
+                poly(&[(0.4, 0.6), (0.18, 0.82)]),
+            ])
+        }
+        Symbol::Search => Shape::Union(vec![ring(0.43, 0.43, 0.24), poly(&[(0.61, 0.61), (0.82, 0.82)])]),
+        Symbol::Gear => {
+            let mid = s * 0.5;
+            let mut teeth = Vec::new();
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::PI / 4.0;
+                teeth.push(Shape::Box { cx: mid + a.cos() * s * 0.31, cy: mid + a.sin() * s * 0.31, hw: s * 0.075, hh: s * 0.065, angle: a, r: s * 0.02 });
+            }
+            teeth.push(Shape::Circle { cx: mid, cy: mid, r: s * 0.29 });
+            Shape::Minus(bx(Shape::Union(teeth)), bx(Shape::Circle { cx: mid, cy: mid, r: s * 0.12 }))
+        }
+        Symbol::Contrast => {
+            let r = 0.32;
+            let half = Shape::Minus(bx(disc(0.5, 0.5, r)), bx(Shape::RoundRect { x0: 0.5 * s, y0: 0.0, x1: s, y1: s, r: 0.0 }));
+            Shape::Union(vec![ring(0.5, 0.5, r), half])
+        }
+        Symbol::Widget => Shape::Union(vec![
+            Shape::RoundRectRing { x0: 0.1 * s, y0: 0.3 * s, x1: 0.9 * s, y1: 0.7 * s, r: 0.2 * s, w },
+            ring(0.3, 0.49, 0.07),
+            poly(&[(0.45, 0.5), (0.72, 0.5)]),
+        ]),
+        Symbol::Sliders => Shape::Union(vec![poly(&[(0.16, 0.3), (0.84, 0.3)]), poly(&[(0.16, 0.7), (0.84, 0.7)]), disc(0.36, 0.3, 0.1), disc(0.64, 0.7, 0.1)]),
+        Symbol::Folder => Shape::Stroke(
+            bx(Shape::Union(vec![
+                Shape::RoundRect { x0: 0.14 * s, y0: 0.24 * s, x1: 0.46 * s, y1: 0.4 * s, r: 0.05 * s },
+                Shape::RoundRect { x0: 0.14 * s, y0: 0.32 * s, x1: 0.86 * s, y1: 0.78 * s, r: 0.07 * s },
+            ])),
+            w,
+        ),
+        Symbol::Shield => Shape::Stroke(
+            bx(Shape::Union(vec![
+                Shape::RoundRect { x0: 0.22 * s, y0: 0.16 * s, x1: 0.78 * s, y1: 0.5 * s, r: 0.04 * s },
+                Shape::Box { cx: 0.5 * s, cy: 0.5 * s, hw: 0.198 * s, hh: 0.198 * s, angle: std::f32::consts::FRAC_PI_4, r: 0.02 * s },
+            ])),
+            w,
+        ),
+        Symbol::Info => Shape::Union(vec![ring(0.5, 0.5, 0.34), poly(&[(0.5, 0.46), (0.5, 0.66)]), disc(0.5, 0.33, 0.055)]),
+    };
+    c.fill(&shape, Paint::Solid(Rgba::hex(color)));
+    c
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -422,13 +486,11 @@ mod tests {
     }
 
     #[test]
-    fn logo_is_opaque_inside_and_clear_outside() {
-        for size in [16, 24, 32, 48, 256] {
-            let c = logo(size);
-            assert_eq!(alpha_at(&c, size / 2, size / 8), 255, "{size}");
-            if size > 24 {
-                assert_eq!(alpha_at(&c, 0, 0), 0, "{size}");
-            }
+    fn mark_has_a_ring_and_clear_corners() {
+        for size in [16, 24, 32, 48] {
+            let c = mark(size, 0x000000);
+            assert_eq!(alpha_at(&c, 0, size - 1), 0, "{size}");
+            assert!(alpha_at(&c, (size as f32 * 0.44) as usize, (size as f32 * 0.2) as usize) > 128, "{size}");
         }
     }
 
@@ -437,6 +499,17 @@ mod tests {
         let c = glyph(GlyphKind::Web, 24, 0x2F5BEA, 0xFFFFFF);
         for p in c.to_bgra_premul().chunks(4) {
             assert!(p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]);
+        }
+    }
+
+    #[test]
+    fn symbols_render_inside_their_box() {
+        for sym in [Symbol::Enter, Symbol::Pin, Symbol::Gear, Symbol::Shield, Symbol::Folder, Symbol::Contrast, Symbol::Widget, Symbol::Sliders] {
+            let c = symbol(sym, 16, 0x000000);
+            let b = c.to_bgra_premul();
+            let ink: u32 = b.chunks(4).map(|p| p[3] as u32).sum();
+            assert!(ink > 255 * 6, "{sym:?} draws something");
+            assert_eq!(b[3], 0, "{sym:?} top-left corner is clear");
         }
     }
 

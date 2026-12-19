@@ -15,6 +15,7 @@ mod com;
 mod gfx;
 mod icons;
 mod launcher;
+mod places;
 mod searchui;
 mod settings_ui;
 mod shell;
@@ -80,7 +81,7 @@ fn create_main_window() -> HWND {
             cbClsExtra: 0,
             cbWndExtra: 0,
             hInstance: hinstance(),
-            hIcon: LoadIconW(hinstance(), std::ptr::dangling::<u16>()),
+            hIcon: LoadIconW(hinstance(), util::res_id(1)),
             hCursor: std::ptr::null_mut(),
             hbrBackground: std::ptr::null_mut(),
             lpszMenuName: std::ptr::null(),
@@ -167,6 +168,7 @@ fn main() {
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
             let settings = app.settings_ui.hwnd();
             if !settings.is_null() && IsDialogMessageW(settings, &msg) != 0 {
+                app.settings_ui.after_dialog_message();
                 continue;
             }
             TranslateMessage(&msg);

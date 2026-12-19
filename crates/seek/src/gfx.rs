@@ -227,6 +227,12 @@ pub fn ui_face() -> &'static str {
     FACE.get_or_init(|| if font_exists("Segoe UI Variable Text") { "Segoe UI Variable Text" } else { "Segoe UI" })
 }
 
+/// Display face for large text (the query, page titles).
+pub fn display_face() -> &'static str {
+    static FACE: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    FACE.get_or_init(|| if font_exists("Segoe UI Variable Display") { "Segoe UI Variable Display" } else { ui_face() })
+}
+
 fn font_exists(face: &str) -> bool {
     let f = Font::new(face, 12, 400);
     let mut buf = [0u16; 64];

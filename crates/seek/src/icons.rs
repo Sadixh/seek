@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
-use seek_core::art::{GlyphKind, glyph};
+use seek_core::art::{GlyphKind, Symbol, glyph, symbol};
 use seek_core::results::{Glyph, IconKey};
 use windows_sys::Win32::Foundation::SIZE;
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -41,6 +41,8 @@ pub struct Icons {
     map: RefCell<HashMap<String, Slot>>,
     order: RefCell<VecDeque<String>>,
     glyphs: GlyphCache,
+    symbols: SymbolCache,
+    brand: RefCell<HashMap<i32, Option<Rc<Img>>>>,
     tx: Sender<Job>,
     done: Done,
 }
@@ -51,6 +53,8 @@ const CAPACITY: usize = 600;
 type Done = Arc<Mutex<Vec<(String, Option<Img>)>>>;
 /// Rendered glyphs by (kind, size, tile colour, ink colour).
 type GlyphCache = RefCell<HashMap<(GlyphKind, i32, u32, u32), Rc<Img>>>;
+/// Rendered symbols by (symbol, size, colour).
+type SymbolCache = RefCell<HashMap<(Symbol, i32, u32), Rc<Img>>>;
 
 /// Extensions whose icon depends on the individual file.
 const PER_FILE: &[&str] = &["exe", "lnk", "ico", "url", "appref-ms", "msc", "cpl", "scr", "website"];
@@ -122,6 +126,28 @@ fn read_bitmap(hbmp: HBITMAP) -> Option<Img> {
     }
 }
 
+fn load_brand(size: i32) -> Option<Img> {
+    use windows_sys::Win32::UI::Controls::LoadIconWithScaleDown;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO};
+    let mut h = std::ptr::null_mut();
+    // SAFETY: icon resource 1 of this module; the icon and its bitmaps are
+    // released below.
+    unsafe {
+        if LoadIconWithScaleDown(crate::app::hinstance(), crate::util::res_id(1), size, size, &mut h) < 0 || h.is_null() {
+            return None;
+        }
+        let mut ii: ICONINFO = std::mem::zeroed();
+        let ok = GetIconInfo(h, &mut ii) != 0;
+        let img = if ok { read_bitmap(ii.hbmColor) } else { None };
+        if ok {
+            DeleteObject(ii.hbmColor);
+            DeleteObject(ii.hbmMask);
+        }
+        DestroyIcon(h);
+        img
+    }
+}
+
 fn extract(target: &str, size: i32) -> Option<Img> {
     let f = item_from_parsing(target, &IID_ISHELLITEMIMAGEFACTORY)?;
     let mut hbmp: HBITMAP = std::ptr::null_mut();
@@ -155,7 +181,15 @@ impl Icons {
         let done = Arc::new(Mutex::new(Vec::new()));
         let d2 = done.clone();
         let _ = std::thread::Builder::new().name("seek-icons".into()).stack_size(512 * 1024).spawn(move || worker(rx, d2, notify, msg));
-        Icons { map: RefCell::new(HashMap::new()), order: RefCell::new(VecDeque::new()), glyphs: RefCell::new(HashMap::new()), tx, done }
+        Icons {
+            map: RefCell::new(HashMap::new()),
+            order: RefCell::new(VecDeque::new()),
+            glyphs: RefCell::new(HashMap::new()),
+            symbols: RefCell::new(HashMap::new()),
+            brand: RefCell::new(HashMap::new()),
+            tx,
+            done,
+        }
     }
 
     /// Returns the icon if cached; otherwise queues it and returns None.
@@ -208,6 +242,30 @@ impl Icons {
         self.map.borrow_mut().retain(|_, v| matches!(v, Slot::Pending));
         self.order.borrow_mut().clear();
         self.glyphs.borrow_mut().clear();
+        self.symbols.borrow_mut().clear();
+    }
+
+    /// A rendered UI symbol.
+    pub fn symbol(&self, sym: Symbol, size: i32, color: u32) -> Rc<Img> {
+        let k = (sym, size, color);
+        if let Some(i) = self.symbols.borrow().get(&k) {
+            return i.clone();
+        }
+        let c = symbol(sym, size.max(1) as usize, color);
+        let img = Rc::new(Img { w: size, h: size, bgra: c.to_bgra_premul() });
+        self.symbols.borrow_mut().insert(k, img.clone());
+        img
+    }
+
+    /// The Seek logo at `size` pixels, from the executable's icon (the
+    /// shell scales it down from the nearest larger image).
+    pub fn brand(&self, size: i32) -> Option<Rc<Img>> {
+        if let Some(i) = self.brand.borrow().get(&size) {
+            return i.clone();
+        }
+        let img = load_brand(size).map(Rc::new);
+        self.brand.borrow_mut().insert(size, img.clone());
+        img
     }
 
     /// A rendered built-in glyph.

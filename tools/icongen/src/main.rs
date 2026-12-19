@@ -1,15 +1,19 @@
-//! Generates Seek's icon assets from the vector artwork in `seek_core::art`.
+//! Generates Seek's icon assets from the official logo.
 //!
 //! ```text
-//! cargo run -p icongen -- <output-dir>
+//! cargo run -p icongen -- <output-dir> <logo.bgra> <width> <height>
 //! ```
 //!
-//! Writes `seek.ico` (app icon), `tray-light.ico` / `tray-dark.ico`
-//! (monochrome tray marks for light and dark taskbars) and `seek-256.png`.
-//! The output is deterministic, so regenerated files only change when the
-//! artwork changes.
+//! The logo arrives as raw top-down BGRA pixels (`scripts/brand.ps1`
+//! decodes `assets/brand/seek-logo-source.webp` with Windows' codecs).
+//! Writes `seek.ico` (app, tray, Start menu and installer icon),
+//! `seek-256.png`, `seek-64.png`, `brand/seek-logo.png` (transparent
+//! master) and the installer wizard images. The output is deterministic.
 
-use seek_core::art::{Canvas, Paint, Rgba, Shape, brand, logo, mark};
+mod logo;
+
+use logo::Master;
+use seek_core::art::{Canvas, Paint, Rgba, Shape};
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -309,27 +313,36 @@ fn bmp(c: &Canvas) -> Vec<u8> {
     v
 }
 
-/// Installer side image: brand gradient with the white lens mark.
-fn wizard_large(w: usize, h: usize) -> Canvas {
+/// Installer side image: the logo on a quiet light panel.
+fn wizard_large(m: &Master, w: usize, h: usize) -> Canvas {
     let mut c = Canvas::new(w, h);
     let (fw, fh) = (w as f32, h as f32);
     c.fill(
         &Shape::RoundRect { x0: -1.0, y0: -1.0, x1: fw + 1.0, y1: fh + 1.0, r: 0.0 },
-        Paint::Linear { p0: (0.0, 0.0), p1: (fw * 0.6, fh), c0: Rgba::hex(brand::TILE_A), c1: Rgba::hex(brand::TILE_B) },
+        Paint::Linear { p0: (0.0, 0.0), p1: (0.0, fh), c0: Rgba::hex(0xFFFFFF), c1: Rgba::hex(0xEEF3FF) },
     );
-    let m = (w as f32 * 0.46) as usize;
-    c.draw(&mark(m, 0xFFFFFF), (w - m) / 2, h / 5);
+    let s = (fw * 0.56) as usize;
+    c.draw(&m.render(s, 0.0), (w - s) / 2, (h as f32 * 0.30) as usize);
     c
 }
 
-/// Installer header image: the app icon on white.
-fn wizard_small(s: usize) -> Canvas {
+/// Installer header image: the logo on white.
+fn wizard_small(m: &Master, s: usize) -> Canvas {
     let mut c = Canvas::new(s, s);
     let f = s as f32;
     c.fill(&Shape::RoundRect { x0: -1.0, y0: -1.0, x1: f + 1.0, y1: f + 1.0, r: 0.0 }, Paint::Solid(Rgba::hex(0xFFFFFF)));
-    let l = (f * 0.86) as usize;
-    c.draw(&logo(l), (s - l) / 2, (s - l) / 2);
+    c.draw(&m.render(s, 0.08), 0, 0);
     c
+}
+
+/// Icon margin: small sizes use (almost) the full square so the mark stays
+/// legible in the tray; larger ones breathe like other Windows app icons.
+fn margin(size: usize) -> f32 {
+    match size {
+        0..=24 => 0.0,
+        25..=48 => 0.03,
+        _ => 0.05,
+    }
 }
 
 fn write(path: PathBuf, bytes: &[u8]) {
@@ -339,21 +352,27 @@ fn write(path: PathBuf, bytes: &[u8]) {
 }
 
 fn main() {
-    let dir = PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "assets".into()));
-    std::fs::create_dir_all(&dir).expect("create output directory");
-    let app: Vec<Canvas> = [16, 20, 24, 32, 40, 48, 64, 96, 256].iter().map(|&s| logo(s)).collect();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [dir, raw, w, h] = <[String; 4]>::try_from(args).unwrap_or_else(|_| {
+        eprintln!("usage: icongen <output-dir> <logo.bgra> <width> <height>  (see scripts/brand.ps1)");
+        std::process::exit(2);
+    });
+    let dir = PathBuf::from(dir);
+    let (w, h): (usize, usize) = (w.parse().expect("width"), h.parse().expect("height"));
+    let bytes = std::fs::read(&raw).unwrap_or_else(|e| panic!("{raw}: {e}"));
+    let m = logo::matte(&bytes, w, h);
+    println!("logo bbox {:?}; lens colours: top-right #{:06X}, bottom-left #{:06X}", m.bbox, m.sample(0.6, 0.05, 0.9, 0.25), m.sample(0.05, 0.55, 0.3, 0.8));
+    std::fs::create_dir_all(dir.join("brand")).expect("create output directory");
+    let app: Vec<Canvas> = [16, 20, 24, 32, 40, 48, 64, 96, 256].iter().map(|&s| m.render(s, margin(s))).collect();
     write(dir.join("seek.ico"), &ico(&app));
-    let tray_sizes = [16, 20, 24, 32, 40, 48];
-    // Light taskbar → dark mark; dark taskbar → white mark.
-    write(dir.join("tray-light.ico"), &ico(&tray_sizes.iter().map(|&s| mark(s, 0x1B1F2A)).collect::<Vec<_>>()));
-    write(dir.join("tray-dark.ico"), &ico(&tray_sizes.iter().map(|&s| mark(s, 0xFFFFFF)).collect::<Vec<_>>()));
-    write(dir.join("seek-256.png"), &png(&logo(256)));
-    write(dir.join("seek-64.png"), &png(&logo(64)));
+    write(dir.join("seek-256.png"), &png(&m.render(256, margin(256))));
+    write(dir.join("seek-64.png"), &png(&m.render(64, margin(64))));
+    write(dir.join("brand").join("seek-logo.png"), &png(&m.render(1024, 0.04)));
     // Inno Setup wizard images at 100 %, 150 % and 200 % scale.
     for (k, (w, h, s)) in [(164, 314, 55), (246, 471, 83), (328, 628, 110)].into_iter().enumerate() {
         let scale = [100, 150, 200][k];
-        write(dir.join(format!("wizard-large-{scale}.bmp")), &bmp(&wizard_large(w, h)));
-        write(dir.join(format!("wizard-small-{scale}.bmp")), &bmp(&wizard_small(s)));
+        write(dir.join(format!("wizard-large-{scale}.bmp")), &bmp(&wizard_large(&m, w, h)));
+        write(dir.join(format!("wizard-small-{scale}.bmp")), &bmp(&wizard_small(&m, s)));
     }
 }
 
@@ -369,7 +388,7 @@ mod tests {
 
     #[test]
     fn ico_header_is_consistent() {
-        let images = vec![logo(16), logo(256)];
+        let images = vec![seek_core::art::mark(16, 0x0F52E8), seek_core::art::mark(256, 0x0F52E8)];
         let b = ico(&images);
         assert_eq!(&b[..6], &[0, 0, 1, 0, 2, 0]);
         let size0 = u32::from_le_bytes(b[14..18].try_into().unwrap()) as usize;
