@@ -235,3 +235,131 @@ fn content_search_is_opt_in_and_bounded() {
     assert_eq!(titles(&e, "content:budget"), vec!["plan.md".to_string()]);
     e.shutdown();
 }
+
+/// A folder excluded (or removed) in settings disappears from results at
+/// once, even while the index still holds it: here indexing is paused, so
+/// no rescan replaces the index.
+#[test]
+fn new_exclusions_apply_before_the_rescan() {
+    let root = TempDir::new("excl");
+    let other = TempDir::new("excl-other");
+    let data = TempDir::new("excldata");
+    std::fs::create_dir_all(root.0.join("Private\\deep")).unwrap();
+    std::fs::write(root.0.join("Private\\deep\\salary.xlsx"), b"").unwrap();
+    std::fs::write(root.0.join("public.txt"), b"").unwrap();
+    std::fs::write(other.0.join("elsewhere.txt"), b"").unwrap();
+    let mut s = settings_for(&root.0);
+    s.index_roots.push(other.0.to_string_lossy().to_string());
+    let e = Engine::start(data.0.clone(), s.clone(), |_| {});
+    wait_until("index", || ready(&e));
+    assert_eq!(titles(&e, "salary"), ["salary.xlsx"]);
+    assert_eq!(titles(&e, "elsewhere"), ["elsewhere.txt"]);
+
+    s.index_paused = true;
+    e.set_settings(s.clone());
+    wait_until("paused", || e.status().phase == Phase::Paused);
+    s.exclude_paths.push(root.0.join("Private").to_string_lossy().to_string());
+    s.index_roots.truncate(1);
+    e.set_settings(s.clone());
+    assert!(titles(&e, "salary").is_empty(), "excluded folder content is hidden at once");
+    assert!(titles(&e, "type:folder private").is_empty(), "the excluded folder itself too");
+    assert!(titles(&e, "elsewhere").is_empty(), "removed folder is hidden at once");
+    assert_eq!(titles(&e, "public"), ["public.txt"]);
+
+    // Lifting the exclusion shows the folder again, from the same index.
+    s.exclude_paths.clear();
+    e.set_settings(s.clone());
+    assert_eq!(titles(&e, "salary"), ["salary.xlsx"], "exclusion lifted");
+    e.shutdown();
+}
+
+/// Changes held in memory are saved at exit under the settings they were
+/// indexed with. Saving them as if they matched new settings made an
+/// excluded folder come back after a restart.
+#[test]
+fn exit_after_settings_change_does_not_keep_excluded_items() {
+    let root = TempDir::new("compact");
+    let data = TempDir::new("compactdata");
+    std::fs::create_dir_all(root.0.join("Private")).unwrap();
+    std::fs::write(root.0.join("Private\\salary.xlsx"), b"").unwrap();
+    let mut s = settings_for(&root.0);
+    s.rescan_on_startup = false;
+    let e = Engine::start(data.0.clone(), s.clone(), |_| {});
+    wait_until("index", || ready(&e));
+    // A live change, so there is something to save at exit.
+    std::fs::write(root.0.join("Private\\bonus.xlsx"), b"").unwrap();
+    wait_until("live change", || titles(&e, "bonus") == ["bonus.xlsx"]);
+    s.index_paused = true;
+    e.set_settings(s.clone());
+    wait_until("paused", || e.status().phase == Phase::Paused);
+    s.exclude_paths.push(root.0.join("Private").to_string_lossy().to_string());
+    e.set_settings(s.clone());
+    e.shutdown();
+    drop(e);
+
+    s.index_paused = false;
+    let e = Engine::start(data.0.clone(), s, |_| {});
+    wait_until("index", || ready(&e));
+    assert!(titles(&e, "salary").is_empty(), "excluded before exit, still excluded after");
+    assert!(titles(&e, "bonus").is_empty());
+    e.shutdown();
+}
+
+/// Cloud placeholders and offline files are never read by content search
+/// (reading one would download it). Synthetic files marked offline stand in
+/// for them.
+#[test]
+fn content_search_skips_offline_files() {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_OFFLINE, SetFileAttributesW};
+    let mark_offline = |p: &Path| {
+        let w: Vec<u16> = p.as_os_str().encode_wide().chain(Some(0)).collect();
+        // SAFETY: NUL-terminated path of a file this test created.
+        assert_ne!(unsafe { SetFileAttributesW(w.as_ptr(), FILE_ATTRIBUTE_OFFLINE) }, 0);
+    };
+    let root = TempDir::new("offline");
+    let data = TempDir::new("offlinedata");
+    std::fs::write(root.0.join("local.md"), "budget").unwrap();
+    std::fs::write(root.0.join("cloud.md"), "budget").unwrap();
+    std::fs::write(root.0.join("later.md"), "budget").unwrap();
+    mark_offline(&root.0.join("cloud.md"));
+    let mut s = settings_for(&root.0);
+    s.content_search = true;
+    let e = Engine::start(data.0.clone(), s, |_| {});
+    wait_until("index", || ready(&e));
+    assert_eq!(titles(&e, "content:budget").len(), 2);
+    // Marked offline after indexing: caught when the file is about to be read.
+    mark_offline(&root.0.join("later.md"));
+    assert_eq!(titles(&e, "content:budget"), ["local.md"]);
+    assert_eq!(titles(&e, "cloud.md"), ["cloud.md"], "still found by name");
+    e.shutdown();
+}
+
+/// A folder that was missing (a drive not connected) is indexed and watched
+/// once it is back and Seek is told a volume arrived.
+#[test]
+fn missing_folder_is_indexed_when_it_returns() {
+    let root = TempDir::new("present");
+    let data = TempDir::new("returndata");
+    let gone = root.0.with_file_name(format!("{}-drive", root.0.file_name().unwrap().to_string_lossy()));
+    let _cleanup = TempDir(gone.clone());
+    let _ = std::fs::remove_dir_all(&gone);
+    std::fs::write(root.0.join("here.txt"), b"").unwrap();
+    let mut s = settings_for(&root.0);
+    s.index_roots.push(gone.to_string_lossy().to_string());
+    let e = Engine::start(data.0.clone(), s, |_| {});
+    wait_until("index", || ready(&e) && !e.status().missing_roots.is_empty());
+    e.recheck_roots();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(e.status().missing_roots.len() == 1, "still missing: nothing to do");
+
+    std::fs::create_dir_all(gone.join("Photos")).unwrap();
+    std::fs::write(gone.join("Photos\\trip.jpg"), b"").unwrap();
+    e.recheck_roots();
+    wait_until("returned folder indexed", || titles(&e, "trip") == ["trip.jpg"]);
+    assert!(e.status().missing_roots.is_empty());
+    // And watched again.
+    std::fs::write(gone.join("new.txt"), b"").unwrap();
+    wait_until("watched", || titles(&e, "new.txt").first().is_some_and(|t| t == "new.txt"));
+    e.shutdown();
+}

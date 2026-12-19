@@ -8,7 +8,7 @@ use crate::i18n::{M, fmt, tr};
 use crate::index::search::{self as isearch, Plan, Source};
 use crate::index::segment::{self, Segment};
 use crate::index::state::{FsEvent, IndexState};
-use crate::index::{F_DIR, F_HIDDEN, F_ROOT, F_SYSTEM, MemTable};
+use crate::index::{F_DIR, F_HIDDEN, F_OFFLINE, F_ROOT, F_SYSTEM, MemTable};
 use crate::matcher::{MatchClass, Myers, Term, match_best, match_contiguous};
 use crate::query::{self, Kind, ParseContext, Query, QueryError};
 use crate::results::{Action, App, AppEntry, Command, Glyph, IconKey, Item, ItemKind, highlight, parse_apps, serialize_apps};
@@ -19,11 +19,11 @@ use crate::websearch;
 use crate::winsettings::SETTINGS;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 use crate::scan::{self, Control, Progress, ScanConfig};
@@ -94,8 +94,9 @@ enum Cmd {
     Rebuild {
         force: bool,
     },
+    /// A watcher message, tagged with the epoch of the watcher that sent it.
     #[cfg(windows)]
-    Watch(WatchMsg),
+    Watch(u64, WatchMsg),
     #[cfg(windows)]
     ScanDone {
         table: Arc<Mutex<MemTable>>,
@@ -106,7 +107,53 @@ enum Cmd {
     Pause(bool),
     Settings(Arc<Settings>),
     ClearCache,
+    /// A volume arrived or the system resumed: re-check missing roots.
+    Recheck,
     Shutdown,
+}
+
+/// Capacity of the indexer's command queue.
+const CMD_QUEUE: usize = 4096;
+/// Most watcher batches that may wait in that queue at once.
+const WATCH_QUEUE: usize = 1024;
+
+/// Bounds how many watcher batches wait in the indexer's queue.
+///
+/// The watcher thread never blocks on a full queue: blocking there could
+/// deadlock with the indexer, which joins the watcher thread when settings
+/// change, indexing pauses or Seek exits. The bound also leaves room in the
+/// queue for commands from the UI and for scan results, so those sends do not
+/// block either. A batch over the bound is dropped and recorded; the indexer
+/// then reconciles with a rescan, as for a kernel buffer overflow.
+#[derive(Debug, Default)]
+struct WatchGate {
+    pending: AtomicUsize,
+    lost: AtomicBool,
+}
+
+impl WatchGate {
+    /// Queues `msg` without blocking, or records that it was lost.
+    fn forward<T>(&self, tx: &SyncSender<T>, msg: T) {
+        if self.pending.fetch_add(1, Ordering::AcqRel) >= WATCH_QUEUE {
+            self.pending.fetch_sub(1, Ordering::AcqRel);
+            self.lost.store(true, Ordering::Release);
+            return;
+        }
+        if tx.try_send(msg).is_err() {
+            self.pending.fetch_sub(1, Ordering::AcqRel);
+            self.lost.store(true, Ordering::Release);
+        }
+    }
+
+    /// The indexer took one batch off the queue.
+    fn received(&self) {
+        self.pending.fetch_sub(1, Ordering::AcqRel);
+    }
+
+    /// True (once) if a batch was dropped since the last call.
+    fn take_lost(&self) -> bool {
+        self.lost.swap(false, Ordering::AcqRel)
+    }
 }
 
 type Notify = Box<dyn Fn(Notice) + Send + Sync>;
@@ -204,7 +251,7 @@ impl Engine {
         if let Ok(t) = std::thread::Builder::new().name("seek-search".into()).spawn(move || search_main(&i2)) {
             threads.push(t);
         }
-        let (tx, rx) = sync_channel::<Cmd>(4096);
+        let (tx, rx) = sync_channel::<Cmd>(CMD_QUEUE);
         if let Ok(mut g) = inner.cmd.lock() {
             *g = Some(tx.clone());
         }
@@ -358,6 +405,13 @@ impl Engine {
     /// Pauses or resumes indexing.
     pub fn set_paused(&self, p: bool) {
         self.send(Cmd::Pause(p));
+    }
+
+    /// Re-checks indexed folders that were missing (a drive was connected or
+    /// the system resumed). A folder that is back is watched again and the
+    /// index is reconciled with a background rescan.
+    pub fn recheck_roots(&self) {
+        self.send(Cmd::Recheck);
     }
 
     /// Deletes the index and caches, then rebuilds.
@@ -643,6 +697,94 @@ fn command_item(m: M, key: String, c: Command, score: i32) -> Item {
     Item::new(ItemKind::Command, tr(m), tr(M::KindCommand), key, Action::Command(c), IconKey::Glyph(Glyph::Seek), score)
 }
 
+/// Folders recently found to be outside the index (hidden or system, with
+/// those not indexed). Changes inside them are dropped without asking the
+/// file system again: under a profile folder, the hidden AppData folder alone
+/// can produce thousands of changes a second. Entries expire, so a folder
+/// that stops being hidden is picked up again; changes to the folder itself
+/// remove its entry.
+#[cfg(any(windows, test))]
+#[derive(Debug, Default)]
+struct Skipped {
+    dirs: Vec<(String, Instant)>,
+}
+
+#[cfg(any(windows, test))]
+impl Skipped {
+    const TTL: Duration = Duration::from_secs(30);
+    const MAX: usize = 64;
+
+    fn add(&mut self, dir: &str) {
+        self.dirs.retain(|(d, t)| t.elapsed() < Self::TTL && !segment::names_equal(d, dir));
+        if self.dirs.len() >= Self::MAX {
+            self.dirs.remove(0);
+        }
+        self.dirs.push((dir.to_string(), Instant::now()));
+    }
+
+    /// True if `path` is inside (not equal to) a recently skipped folder.
+    fn covers(&self, path: &str) -> bool {
+        self.dirs.iter().any(|(d, t)| t.elapsed() < Self::TTL && path.len() > d.len() && within(path, d))
+    }
+
+    /// Forgets `path` and anything below it (it was renamed or removed).
+    fn forget(&mut self, path: &str) {
+        self.dirs.retain(|(d, _)| !within(d, path));
+    }
+
+    fn clear(&mut self) {
+        self.dirs.clear();
+    }
+}
+
+/// Hides results that the current indexing settings no longer allow.
+///
+/// The index is replaced only when a rescan for new settings finishes (and
+/// never while indexing is paused), so until then it can still hold a folder
+/// that was just removed or excluded. Queries filter those out rather than
+/// show them.
+#[cfg(windows)]
+struct Visible {
+    cfg: ScanConfig,
+}
+
+#[cfg(windows)]
+impl Visible {
+    /// A filter when `st` was built for other settings than `s`.
+    fn needed(inner: &Inner, s: &Settings, st: &IndexState) -> Option<Visible> {
+        (st.seg.config_hash() != s.index_config_hash()).then(|| Visible { cfg: scan_config(s, &inner.data_dir) })
+    }
+
+    fn allows(&self, path: &str, flags: u8) -> bool {
+        if flags & F_ROOT == 0 && ((!self.cfg.index_hidden && flags & F_HIDDEN != 0) || (!self.cfg.index_system && flags & F_SYSTEM != 0)) {
+            return false;
+        }
+        self.cfg.roots.iter().any(|r| within(path, r)) && !self.cfg.path_excluded(path)
+    }
+}
+
+/// True if `path` is `root` or inside it (`root` may end in a separator, as
+/// drive roots do).
+#[cfg(any(windows, test))]
+fn within(path: &str, root: &str) -> bool {
+    let (path, root) = (path.trim_end_matches('\\'), root.trim_end_matches('\\'));
+    path.get(..root.len()).is_some_and(|head| segment::names_equal(head, root)) && (path.len() == root.len() || path.as_bytes()[root.len()] == b'\\')
+}
+
+#[cfg(not(windows))]
+struct Visible;
+
+#[cfg(not(windows))]
+impl Visible {
+    fn needed(_inner: &Inner, _s: &Settings, _st: &IndexState) -> Option<Visible> {
+        None
+    }
+
+    fn allows(&self, _path: &str, _flags: u8) -> bool {
+        true
+    }
+}
+
 fn compose(inner: &Inner, req: &Request) -> ResultSet {
     let t0 = Instant::now();
     let s = inner.settings.read().map(|g| g.clone()).unwrap_or_default();
@@ -825,12 +967,19 @@ fn compose(inner: &Inner, req: &Request) -> ResultSet {
         if let Some(Some(st)) = state.as_deref() {
             let scope: Vec<u32> = q.in_dirs.iter().filter_map(|d| st.lookup(d)).collect();
             if q.in_dirs.is_empty() || !scope.is_empty() {
+                let visible = Visible::needed(inner, &s, st);
+                // Ask for more while filtering, so hidden hits do not leave the list short.
+                let limit = if visible.is_some() { limit * 4 } else { limit };
                 let plan = make_plan(&q, &s, scope, limit, now);
                 let found = isearch::search(Source::State(st), &plan, inner.search_threads, &cancel);
                 for h in found.hits {
                     let m = st.meta(h.id);
+                    let path = st.path(h.id);
+                    if visible.as_ref().is_some_and(|v| !v.allows(&path, m.flags)) {
+                        continue;
+                    }
                     let name = st.name(h.id);
-                    let mut it = file_item(st.path(h.id), name, m.flags & F_DIR != 0, m.size, m.mtime, h.score);
+                    let mut it = file_item(path, name, m.flags & F_DIR != 0, m.size, m.mtime, h.score);
                     if m.flags & F_ROOT != 0 {
                         it.title = it.key.clone();
                     }
@@ -917,6 +1066,7 @@ fn content_items(inner: &Inner, q: &Query, s: &Settings, word: &str, now: i64, c
     if !q.in_dirs.is_empty() && scope.is_empty() {
         return (Vec::new(), None);
     }
+    let visible = Visible::needed(inner, s, st);
     let mut plan = make_plan(q, s, scope, limits.max_files, now);
     plan.exts = &exts;
     plan.kind = Kind::File;
@@ -934,10 +1084,14 @@ fn content_items(inner: &Inner, q: &Query, s: &Settings, word: &str, now: i64, c
             break;
         }
         let m = st.meta(h.id);
-        if m.flags & F_DIR != 0 || m.size > limits.max_file_bytes {
+        // Cloud placeholders are never read: reading one downloads it.
+        if m.flags & (F_DIR | F_OFFLINE) != 0 || m.size > limits.max_file_bytes {
             continue;
         }
         let path = st.path(h.id);
+        if visible.as_ref().is_some_and(|v| !v.allows(&path, m.flags)) {
+            continue;
+        }
         let (c, n) = content::file_contains(Path::new(&path), &needle, limits.max_file_bytes);
         total += n;
         checked += 1;
@@ -1066,6 +1220,13 @@ struct Indexer<'a> {
     pending_old: Option<(usize, String)>,
     generation: u64,
     paused: bool,
+    gate: Arc<WatchGate>,
+    /// Incremented whenever the watcher stops, so messages still queued from
+    /// an earlier watcher (whose root numbers may differ) are ignored.
+    watch_epoch: u64,
+    /// After a failed compaction (disk full, …), when to try again.
+    compact_retry: Option<Instant>,
+    skipped: Skipped,
 }
 
 #[cfg(windows)]
@@ -1118,9 +1279,10 @@ impl Indexer<'_> {
             return;
         }
         let tx = self.tx.clone();
-        match Watcher::start(self.cfg.roots.clone(), move |m| {
-            let _ = tx.send(Cmd::Watch(m));
-        }) {
+        let gate = self.gate.clone();
+        self.watch_epoch += 1;
+        let epoch = self.watch_epoch;
+        match Watcher::start(self.cfg.roots.clone(), move |m| gate.forward(&tx, Cmd::Watch(epoch, m))) {
             Ok(w) => {
                 self.watcher = Some(w);
                 set_status(self.inner, |s| s.watching = true);
@@ -1132,8 +1294,37 @@ impl Indexer<'_> {
     fn stop_watcher(&mut self) {
         if let Some(w) = self.watcher.take() {
             w.stop();
+            self.watch_epoch += 1;
             set_status(self.inner, |s| s.watching = false);
         }
+    }
+
+    /// Changes were not delivered (kernel buffer overflow or a dropped
+    /// batch): rescan, or rescan again after the running scan, which may
+    /// already have passed the folders that changed.
+    fn events_lost(&mut self) {
+        if self.scan_thread.is_some() {
+            self.replay_overflow = true;
+        } else {
+            self.start_scan(false);
+        }
+    }
+
+    /// Watches and rescans indexed folders that were missing and are back.
+    fn recheck_roots(&mut self) {
+        if self.paused || self.cfg.roots.is_empty() {
+            return;
+        }
+        let missing = self.inner.status.lock().map(|s| s.missing_roots.clone()).unwrap_or_default();
+        let back: Vec<String> =
+            missing.into_iter().filter(|m| self.cfg.roots.iter().any(|r| segment::names_equal(r, m)) && scan::stat(m).is_some_and(|x| x.is_dir())).collect();
+        if back.is_empty() {
+            return;
+        }
+        crate::trace::event(format_args!("{} missing folder(s) are back: watching and rescanning", back.len()));
+        set_status(self.inner, |s| s.missing_roots.retain(|m| !back.contains(m)));
+        self.start_watcher();
+        self.events_lost();
     }
 
     fn cancel_scan(&mut self) {
@@ -1173,6 +1364,16 @@ impl Indexer<'_> {
         self.scan_ctl = Some(ctl.clone());
         let tx = self.tx.clone();
         let hash = self.hash();
+        crate::trace::event(format_args!(
+            "scan started ({})",
+            if first {
+                "first"
+            } else if force {
+                "settings changed"
+            } else {
+                "background check"
+            }
+        ));
         set_status(self.inner, |s| {
             s.scanning = true;
             if first {
@@ -1189,15 +1390,15 @@ impl Indexer<'_> {
     }
 
     fn install(&mut self, mt: &MemTable, hash: u64, force: bool) -> Result<(), String> {
-        let current = self.inner.state.read().ok().and_then(|g| g.as_ref().map(|s| (s.seg.payload_crc(), s.seg.config_hash(), s.delta.is_clean())));
-        let dry = segment::write(mt, None, hash, now_unix()).map_err(|e| e.to_string())?;
+        let current = self.inner.state.read().ok().and_then(|g| g.as_ref().map(|s| (s.seg.payload_crc(), s.seg.config_hash())));
         if !force
-            && let Some((crc, h, _)) = current
-            && crc == dry.payload_crc
+            && let Some((crc, h)) = current
             && h == hash
+            && segment::write(mt, None, hash, now_unix()).map_err(|e| e.to_string())?.payload_crc == crc
         {
             // Identical to what is stored: nothing to write. Events seen
             // during the scan are already applied to the live state.
+            crate::trace::event(format_args!("index unchanged ({} entries): nothing written", mt.len()));
             return Ok(());
         }
         let g = self.generation + 1;
@@ -1219,6 +1420,7 @@ impl Indexer<'_> {
             }
         }
         self.generation = g;
+        crate::trace::event(format_args!("index written: generation {g}, {n} entries, {bytes} bytes"));
         set_status(self.inner, |s| {
             s.phase = Phase::Ready;
             s.entries = n;
@@ -1231,17 +1433,28 @@ impl Indexer<'_> {
         Ok(())
     }
 
+    /// Folds pending changes into a new segment. The segment keeps the
+    /// settings fingerprint of the index it came from: after a settings
+    /// change it still holds what the old settings indexed, so it must not
+    /// be labelled with the new fingerprint (it would then be loaded at the
+    /// next start as if it matched them).
     fn compact(&mut self) {
-        let mt = match self.inner.state.read() {
+        let (mt, hash) = match self.inner.state.read() {
             Ok(g) => match g.as_ref() {
-                Some(st) if !st.delta.is_clean() => st.to_memtable(),
+                Some(st) if !st.delta.is_clean() => (st.to_memtable(), st.seg.config_hash()),
                 _ => return,
             },
             Err(_) => return,
         };
         let saved = std::mem::take(&mut self.replay);
-        if let Err(e) = self.install(&mt, self.hash(), true) {
-            set_status(self.inner, |s| s.error = Some(e));
+        match self.install(&mt, hash, true) {
+            Ok(()) => self.compact_retry = None,
+            Err(e) => {
+                // Do not retry on every batch of changes (a full disk would
+                // make each one serialise the whole index again).
+                self.compact_retry = Some(Instant::now() + Duration::from_secs(60));
+                set_status(self.inner, |s| s.error = Some(e));
+            }
         }
         self.replay = saved;
     }
@@ -1253,6 +1466,7 @@ impl Indexer<'_> {
         if let Some(m) = scan::stat(dir)
             && ((!self.cfg.index_hidden && m.flags & F_HIDDEN != 0) || (!self.cfg.index_system && m.flags & F_SYSTEM != 0))
         {
+            self.skipped.add(dir);
             return;
         }
         let ctl = Control::default();
@@ -1270,8 +1484,15 @@ impl Indexer<'_> {
         for c in changes {
             let path = crate::index::join_path([rp.as_str(), c.rel.as_str()].into_iter());
             let skip_meta = |m: &crate::index::Meta| (!self.cfg.index_hidden && m.flags & F_HIDDEN != 0) || (!self.cfg.index_system && m.flags & F_SYSTEM != 0);
+            if self.skipped.covers(&path) {
+                if c.action == WAction::RenamedOld {
+                    self.pending_old = None;
+                }
+                continue;
+            }
             match c.action {
                 WAction::RenamedOld => {
+                    self.skipped.forget(&path);
                     self.pending_old = Some((root, path));
                     continue;
                 }
@@ -1293,7 +1514,10 @@ impl Indexer<'_> {
                         (None, true) => {}
                     }
                 }
-                WAction::Removed => out.push(FsEvent::Remove { path }),
+                WAction::Removed => {
+                    self.skipped.forget(&path);
+                    out.push(FsEvent::Remove { path });
+                }
                 WAction::Added | WAction::Modified => {
                     if self.cfg.path_excluded(&path) {
                         continue;
@@ -1336,7 +1560,7 @@ impl Indexer<'_> {
         for d in scans {
             self.scan_dir(&d);
         }
-        if self.scan_thread.is_none() && weight > (base / 8).max(50_000) {
+        if self.scan_thread.is_none() && weight > (base / 8).max(50_000) && self.compact_retry.is_none_or(|t| Instant::now() >= t) {
             self.compact();
         }
     }
@@ -1400,6 +1624,7 @@ impl Indexer<'_> {
                 }
             }
             Cmd::Settings(s) => {
+                self.skipped.clear();
                 let old_hash = self.hash();
                 self.settings = s;
                 self.cfg = scan_config(&self.settings, &self.inner.data_dir);
@@ -1420,16 +1645,16 @@ impl Indexer<'_> {
                     }
                 }
             }
-            Cmd::Watch(m) => match m {
+            Cmd::Watch(epoch, _) if epoch != self.watch_epoch => {}
+            Cmd::Watch(_, m) => match m {
                 WatchMsg::Changes(c) => {
                     let root = c.first().map_or(0, |x| x.root);
                     let evs = self.convert(root, c);
                     self.apply_events(evs);
                 }
                 WatchMsg::Overflow(_) => {
-                    if self.scan_thread.is_none() {
-                        self.start_scan(false);
-                    }
+                    crate::trace::event(format_args!("change notifications overflowed"));
+                    self.events_lost();
                 }
                 WatchMsg::Lost(r) => {
                     let root = self.cfg.roots.get(r).cloned().unwrap_or_default();
@@ -1440,7 +1665,16 @@ impl Indexer<'_> {
                     });
                 }
             },
+            Cmd::Recheck => self.recheck_roots(),
             Cmd::ScanDone { table, stats, hash, force } => {
+                self.skipped.clear();
+                crate::trace::event(format_args!(
+                    "scan finished: {} entries in {} ms, {} denied{}",
+                    table.lock().map_or(0, |t| t.len()),
+                    stats.millis,
+                    stats.denied,
+                    if stats.cancelled { ", cancelled" } else { "" }
+                ));
                 self.scan_ctl = None;
                 if let Some(t) = self.scan_thread.take() {
                     let _ = t.join();
@@ -1506,10 +1740,21 @@ fn indexer_main(inner: &Inner, rx: &Receiver<Cmd>, tx: &SyncSender<Cmd>) {
         pending_old: None,
         generation: 0,
         paused: false,
+        gate: Arc::new(WatchGate::default()),
+        watch_epoch: 0,
+        compact_retry: None,
+        skipped: Skipped::default(),
     };
     while let Ok(cmd) = rx.recv() {
+        if matches!(cmd, Cmd::Watch(..)) {
+            ix.gate.received();
+        }
         if !ix.handle(cmd) {
             break;
+        }
+        if ix.gate.take_lost() {
+            crate::trace::event(format_args!("change batches dropped: queue full"));
+            ix.events_lost();
         }
     }
     ix.stop_watcher();
@@ -1522,6 +1767,73 @@ fn indexer_main(_inner: &Inner, rx: &Receiver<Cmd>, _tx: &SyncSender<Cmd>) {
         if matches!(cmd, Cmd::Shutdown) {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+
+    /// The watcher's sends never block, however full the queue is, and the
+    /// indexer learns that batches were lost.
+    #[test]
+    fn watcher_forwarding_never_blocks() {
+        let gate = WatchGate::default();
+        let (tx, rx) = sync_channel::<u32>(CMD_QUEUE);
+        for i in 0..(WATCH_QUEUE as u32 * 3) {
+            gate.forward(&tx, i);
+        }
+        assert_eq!(rx.try_iter().count(), WATCH_QUEUE, "at most WATCH_QUEUE batches wait");
+        assert!(gate.take_lost());
+        assert!(!gate.take_lost(), "reported once");
+        // Receiving frees the slots again.
+        for _ in 0..WATCH_QUEUE {
+            gate.received();
+        }
+        gate.forward(&tx, 7);
+        assert_eq!(rx.try_recv(), Ok(7));
+        assert!(!gate.take_lost());
+        // A queue smaller than the bound (full of other commands) is not
+        // waited on either.
+        let gate = WatchGate::default();
+        let (tx, rx) = sync_channel::<u32>(4);
+        for i in 0..10 {
+            gate.forward(&tx, i);
+        }
+        assert_eq!(gate.pending.load(Ordering::Acquire), 4);
+        assert!(gate.take_lost());
+        drop(rx);
+        gate.forward(&tx, 1);
+        assert!(gate.take_lost(), "a closed queue counts as lost, not as a hang");
+    }
+
+    #[test]
+    fn skipped_folders() {
+        let mut k = Skipped::default();
+        k.add("D:\\Root\\AppData");
+        assert!(k.covers("D:\\Root\\AppData\\Local\\x.tmp"));
+        assert!(k.covers("d:\\root\\appdata\\y"));
+        assert!(!k.covers("D:\\Root\\AppData"), "the folder itself is not covered");
+        assert!(!k.covers("D:\\Root\\AppDataX\\y"));
+        k.forget("D:\\Root");
+        assert!(!k.covers("D:\\Root\\AppData\\Local\\x.tmp"), "forgotten with its parent");
+        for i in 0..100 {
+            k.add(&format!("D:\\R\\{i}"));
+        }
+        assert!(k.dirs.len() <= Skipped::MAX);
+        assert!(k.covers("D:\\R\\99\\f"));
+    }
+
+    #[test]
+    fn root_containment() {
+        assert!(within("D:\\", "D:\\"));
+        assert!(within("D:\\Work\\a.txt", "D:\\"));
+        assert!(within("d:\\work\\A.txt", "D:\\Work"));
+        assert!(within("D:\\Work", "D:\\Work\\"));
+        assert!(!within("D:\\Workshop\\a.txt", "D:\\Work"));
+        assert!(!within("C:\\Work\\a.txt", "D:\\Work"));
+        assert!(within("C:\\Users\\Şəkil\\x", "C:\\Users\\şəkil"));
+        assert!(within("\\\\server\\share\\doc.txt", "\\\\server\\share"));
     }
 }
 

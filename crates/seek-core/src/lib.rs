@@ -23,6 +23,7 @@ pub mod results;
 pub mod scan;
 pub mod settings;
 pub mod time;
+pub mod trace;
 pub mod usage;
 #[cfg(windows)]
 pub mod watch;

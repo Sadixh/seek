@@ -389,18 +389,20 @@ fn parse_date_filter(v: &str, ctx: &ParseContext) -> Option<DateRange> {
         if s.len() < 2 {
             return Some(None);
         }
-        let (num, unit) = s.split_at(s.len() - 1);
-        if !num.bytes().all(|b| b.is_ascii_digit()) {
+        // The unit is the last character, which may be more than one byte.
+        let cut = s.char_indices().last().map_or(0, |(i, _)| i);
+        let (num, unit) = s.split_at(cut);
+        if num.is_empty() || !num.bytes().all(|b| b.is_ascii_digit()) {
             return Some(None);
         }
         let n = num.parse::<i64>().ok()?;
         let d = match unit {
-            "d" => n,
-            "w" => n * 7,
-            "m" => n * 30,
-            "y" => n * 365,
+            "d" => Some(n),
+            "w" => n.checked_mul(7),
+            "m" => n.checked_mul(30),
+            "y" => n.checked_mul(365),
             _ => return Some(None),
-        };
+        }?;
         if d <= 0 || d > 365 * 200 {
             return None; // recognised but out of range: invalid
         }
@@ -699,6 +701,92 @@ mod tests {
         assert_eq!(older.min, i64::MIN);
         assert!(parse_date_filter("<0d", &CTX).is_none());
         assert!(parse_date_filter(">99999y", &CTX).is_none());
+        // A value ending in a multi-byte character is not an age (this
+        // panicked: the unit was cut at a byte offset).
+        for v in ["həftə", "3ə", "<5ü", "ǅ", ">я"] {
+            let _ = parse_date_filter(v, &CTX);
+        }
+        // Ages whose day count does not fit in 64 bits are invalid, not a panic
+        // (debug builds) or a wrapped, arbitrary range (release builds).
+        for v in ["99999999999999999y", "9223372036854775807w", ">9223372036854775807m", "<=25269512460274240y", "99999999999999999999d"] {
+            assert!(parse_date_filter(v, &CTX).is_none(), "{v}");
+        }
+    }
+
+    /// Randomised robustness: any mix of words, filters, quotes and
+    /// operators parses without panicking, and stays within the limits.
+    #[test]
+    fn random_queries_never_panic() {
+        const PARTS: &[&str] = &[
+            "report",
+            "Şəkil",
+            "İstanbul",
+            "ПРИВЕТ",
+            "ext:",
+            "ext:pdf,docx",
+            "type:",
+            "type:folder",
+            "size:",
+            "size:>1mb",
+            "size:10kb..",
+            "date:",
+            "date:2024-02-30",
+            "date:<30d",
+            "date:>99999999999999999999y",
+            "date:2024..",
+            "in:",
+            "in:\"C:\\Users\"",
+            "content:",
+            "content:\"x",
+            "!",
+            "!tmp",
+            "\"",
+            "\" \"",
+            ":",
+            "::",
+            "=",
+            "=2+",
+            "g:",
+            "google: rust",
+            "..",
+            "-",
+            "*",
+            "?",
+            "\\\\server\\share",
+            "C:\\",
+            "\u{0}",
+            "\u{feff}",
+            "\u{1F600}",
+            "a",
+            " ",
+            "  ",
+            "\t",
+            "ǅ",
+            "ß",
+            "ﬁ",
+            "9999999999999999999999",
+        ];
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for _ in 0..20_000 {
+            let n = (next() % 12) as usize;
+            let mut text = String::new();
+            for _ in 0..n {
+                text.push_str(PARTS[(next() % PARTS.len() as u64) as usize]);
+                if next() % 3 != 0 {
+                    text.push(' ');
+                }
+            }
+            let q = p(&text);
+            assert!(q.terms.len() + q.path_terms.len() + q.excludes.len() <= 16, "{text:?}");
+            assert!(q.raw.len() <= 1024);
+            let _ = q.joined_terms();
+        }
     }
 
     #[test]

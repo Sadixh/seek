@@ -510,7 +510,9 @@ impl Segment {
         let names_str = std::str::from_utf8(names).map_err(|_| LoadError::Corrupt("names are not UTF-8"))?;
         for i in 0..n {
             let (a, b) = (fold_off[i] as usize, fold_off[i + 1] as usize);
-            if b <= a || fold[b - 1] != 0 {
+            // Later offsets are checked in later rounds, so bound this one
+            // before indexing with it.
+            if b <= a || b > fold.len() || fold[b - 1] != 0 {
                 return Err(LoadError::Corrupt("folded name offsets"));
             }
             let (c, d) = (name_off[i] as usize, name_off[i + 1] as usize);
@@ -754,6 +756,62 @@ mod tests {
         let hc = crc::crc32c(&b[..HEADER]);
         b[44..48].copy_from_slice(&hc.to_le_bytes());
         assert!(matches!(Segment::from_bytes(&b), Err(LoadError::Corrupt(_))));
+    }
+
+    #[test]
+    fn crafted_files_with_valid_checksums_never_panic() {
+        // Anyone who can write the index can also recompute its CRCs, so the
+        // structural checks behind them must hold on their own: mutate a few
+        // bytes, fix both checksums, then load and walk the result.
+        let mt = sample();
+        let mut good = Vec::new();
+        write_to_vec(&mt, 1, &mut good).unwrap();
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let (mut loaded, mut rejected) = (0, 0);
+        for _ in 0..20_000 {
+            let mut b = good.clone();
+            for _ in 0..1 + next() % 4 {
+                // Header fields after the magic/version/size, or the payload.
+                let at = if next() % 4 == 0 { 16 + (next() as usize % (HEADER - 16)) } else { HEADER + (next() as usize % (b.len() - HEADER)) };
+                if (40..48).contains(&at) {
+                    continue; // the checksums themselves are recomputed below
+                }
+                b[at] = match next() % 3 {
+                    0 => b[at] ^ (1 << (next() % 8)),
+                    1 => next() as u8,
+                    _ => [0u8, 0xFF, 1, 0x80][next() as usize % 4],
+                };
+            }
+            let pc = crc::crc32c(&b[HEADER..]);
+            b[40..44].copy_from_slice(&pc.to_le_bytes());
+            b[44..48].fill(0);
+            let hc = crc::crc32c(&b[..HEADER]);
+            b[44..48].copy_from_slice(&hc.to_le_bytes());
+            let Ok(seg) = Segment::from_bytes(&b) else {
+                rejected += 1;
+                continue;
+            };
+            loaded += 1;
+            let cols = seg.columns();
+            for i in 0..seg.len() as usize {
+                let _ = (cols.name(i), cols.folded(i), cols.meta(i));
+                let (f, c) = (seg.first_child()[i], seg.child_count()[i]);
+                for k in f..f + c {
+                    let name = cols.name(k as usize).to_string();
+                    let folded = cols.folded(k as usize).to_vec();
+                    let _ = seg.find_child(i as u32, &name, &folded);
+                }
+                let _ = seg.find_child(i as u32, "readme.md", b"readme.md");
+            }
+        }
+        // Both outcomes must actually occur, or the test proves nothing.
+        assert!(loaded > 100 && rejected > 100, "loaded {loaded}, rejected {rejected}");
     }
 
     #[test]

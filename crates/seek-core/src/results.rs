@@ -303,6 +303,73 @@ mod tests {
         assert_eq!(highlight("abc", &t), vec![(0, 2)]);
     }
 
+    /// Randomised: highlight ranges always fall on character boundaries of
+    /// the title, whatever the folding does (the UI slices the title there).
+    #[test]
+    fn random_highlights_are_char_aligned() {
+        const CH: &[&str] = &[
+            "a",
+            "A",
+            "e",
+            "İ",
+            "ı",
+            "I",
+            "i",
+            "Ş",
+            "ş",
+            "ə",
+            "Ə",
+            "ö",
+            "ü",
+            "ğ",
+            "ç",
+            "ß",
+            "ẞ",
+            "ﬁ",
+            "ǅ",
+            "Ж",
+            "ж",
+            "ё",
+            "é",
+            "e\u{301}",
+            "\u{200B}",
+            "\u{1F600}",
+            " ",
+            ".",
+            "_",
+            "-",
+            "1",
+            "\u{FEFF}",
+            "Ω",
+            "ω",
+            "K",
+            "\u{212A}",
+        ];
+        let mut x: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let ctx = crate::query::ParseContext { now: 0, tz_offset: 0 };
+        for _ in 0..20_000 {
+            let mut title = String::new();
+            for _ in 0..(next() % 16) {
+                title.push_str(CH[(next() % CH.len() as u64) as usize]);
+            }
+            let mut query = String::new();
+            for _ in 0..(1 + next() % 6) {
+                query.push_str(CH[(next() % CH.len() as u64) as usize]);
+            }
+            let q = crate::query::parse(&query, &ctx);
+            for (a, b) in highlight(&title, &q.terms) {
+                let (a, b) = (a as usize, b as usize);
+                assert!(a <= b && b <= title.len() && title.is_char_boundary(a) && title.is_char_boundary(b), "{title:?} / {query:?}");
+            }
+        }
+    }
+
     #[test]
     fn sanitised_titles() {
         let i = Item::new(ItemKind::File, "x\u{202E}gpj.exe", "C:\\", "k".into(), Action::None, IconKey::Glyph(Glyph::Info), 0);

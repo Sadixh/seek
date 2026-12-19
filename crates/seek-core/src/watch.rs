@@ -1,9 +1,11 @@
 //! File-system change notifications (Windows).
 //!
 //! One thread waits on an I/O completion port for `ReadDirectoryChangesExW`
-//! completions on every indexed root (falling back to
-//! `ReadDirectoryChangesW` on systems without the extended API). It uses no
-//! CPU while nothing changes.
+//! completions on every indexed root. A root falls back to
+//! `ReadDirectoryChangesW` when the extended API is missing (older Windows)
+//! or refused: Microsoft documents it for NTFS only, so FAT, exFAT and many
+//! network shares need the classic call. It uses no CPU while nothing
+//! changes.
 
 use crate::index::Meta;
 use crate::scan::{decode_name, long_wide, meta_from};
@@ -11,6 +13,7 @@ use std::ffi::c_void;
 use std::io;
 use std::sync::Arc;
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME,
@@ -22,6 +25,12 @@ use windows_sys::core::BOOL;
 
 const STOP_KEY: usize = usize::MAX;
 const BUF_BYTES: usize = 64 * 1024;
+/// After a small batch, how long a root waits before its next read, so the
+/// changes that follow (a program writing many files) arrive together.
+/// Changes in between are kept by the system in the handle's buffer, which
+/// has the size of the first read (64 KiB); a full batch, or an overflow,
+/// re-arms at once.
+const SETTLE_MS: u64 = 25;
 const FILTER: u32 = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE;
 
 /// Kind of a raw change record.
@@ -77,6 +86,8 @@ struct Root {
     buf: Vec<u64>,
     pending: bool,
     alive: bool,
+    /// Reads use the extended API (records carry metadata).
+    extended: bool,
 }
 
 struct Port(HANDLE);
@@ -97,7 +108,21 @@ impl std::fmt::Debug for Watcher {
     }
 }
 
+/// Starts the next read on `r`. If the extended call is refused, the root
+/// switches to the classic call for good; a root that is really gone fails
+/// both.
 fn issue(r: &mut Root, ex: Option<RdcwEx>) -> bool {
+    if r.extended
+        && let Some(f) = ex
+        && read(r, Some(f))
+    {
+        return true;
+    }
+    r.extended = false;
+    read(r, None)
+}
+
+fn read(r: &mut Root, ex: Option<RdcwEx>) -> bool {
     r.ov = OVERLAPPED::default();
     // SAFETY: the buffer and OVERLAPPED live in a boxed `Root` that is not
     // moved or freed until the operation completes (see `Drop`/thread exit).
@@ -171,7 +196,11 @@ fn parse(root: usize, b: &[u8], extended: bool, out: &mut Vec<RawChange>) {
 
 impl Watcher {
     /// Starts watching `roots`. `sink` receives batches on the watcher thread.
-    pub fn start(roots: Vec<String>, mut sink: impl FnMut(WatchMsg) + Send + 'static) -> io::Result<Watcher> {
+    pub fn start(roots: Vec<String>, sink: impl FnMut(WatchMsg) + Send + 'static) -> io::Result<Watcher> {
+        Self::start_with(roots, sink, rdcw_ex())
+    }
+
+    fn start_with(roots: Vec<String>, mut sink: impl FnMut(WatchMsg) + Send + 'static, ex: Option<RdcwEx>) -> io::Result<Watcher> {
         // SAFETY: creating a fresh completion port.
         let port = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, std::ptr::null_mut(), 0, 1) };
         if port.is_null() {
@@ -179,7 +208,7 @@ impl Watcher {
         }
         let port = Arc::new(Port(port));
         let p2 = port.clone();
-        let thread = std::thread::Builder::new().name("seek-watch".into()).stack_size(256 * 1024).spawn(move || run(p2, roots, &mut sink))?;
+        let thread = std::thread::Builder::new().name("seek-watch".into()).stack_size(256 * 1024).spawn(move || run(p2, roots, &mut sink, ex))?;
         Ok(Watcher { port, thread: Some(thread) })
     }
 
@@ -205,8 +234,7 @@ impl Drop for Watcher {
     }
 }
 
-fn run(port: Arc<Port>, roots: Vec<String>, sink: &mut dyn FnMut(WatchMsg)) {
-    let ex = rdcw_ex();
+fn run(port: Arc<Port>, roots: Vec<String>, sink: &mut dyn FnMut(WatchMsg), ex: Option<RdcwEx>) {
     let mut rs: Vec<Box<Root>> = Vec::new();
     for (i, path) in roots.iter().enumerate() {
         let w = long_wide(path);
@@ -222,7 +250,8 @@ fn run(port: Arc<Port>, roots: Vec<String>, sink: &mut dyn FnMut(WatchMsg)) {
                 std::ptr::null_mut(),
             )
         };
-        let mut r = Box::new(Root { handle: h, ov: OVERLAPPED::default(), buf: vec![0u64; BUF_BYTES / 8], pending: false, alive: false });
+        let mut r =
+            Box::new(Root { handle: h, ov: OVERLAPPED::default(), buf: vec![0u64; BUF_BYTES / 8], pending: false, alive: false, extended: ex.is_some() });
         if h != INVALID_HANDLE_VALUE {
             // SAFETY: associating our handle with our port; key = root index.
             let ok = unsafe { CreateIoCompletionPort(h, port.0, i, 0) };
@@ -234,12 +263,35 @@ fn run(port: Arc<Port>, roots: Vec<String>, sink: &mut dyn FnMut(WatchMsg)) {
         rs.push(r);
     }
     let mut batch = Vec::new();
+    // Roots whose next read waits for SETTLE_MS, and when that ends.
+    let mut settling: Vec<usize> = Vec::new();
+    let mut due: Option<Instant> = None;
     loop {
+        if let Some(t) = due
+            && Instant::now() >= t
+        {
+            due = None;
+            for k in settling.drain(..) {
+                let r = &mut rs[k];
+                if !issue(r, ex) {
+                    r.alive = false;
+                    sink(WatchMsg::Lost(k));
+                }
+            }
+        }
+        let wait = due.map_or(u32::MAX, |t| t.saturating_duration_since(Instant::now()).as_millis().min(u128::from(SETTLE_MS)) as u32);
         let mut bytes = 0u32;
         let mut key = 0usize;
         let mut ov: *mut OVERLAPPED = std::ptr::null_mut();
-        // SAFETY: valid port and out pointers; waits without a timeout.
-        let ok = unsafe { GetQueuedCompletionStatus(port.0, &mut bytes, &mut key, &mut ov, u32::MAX) };
+        // SAFETY: valid port and out pointers; waits forever, or until the
+        // settling roots are due.
+        let ok = unsafe { GetQueuedCompletionStatus(port.0, &mut bytes, &mut key, &mut ov, wait) };
+        if ok == 0 && ov.is_null() {
+            if due.is_some() {
+                continue; // timed out: settling roots are due
+            }
+            break; // the port itself failed: nothing more will arrive
+        }
         if key == STOP_KEY {
             break;
         }
@@ -257,12 +309,15 @@ fn run(port: Arc<Port>, roots: Vec<String>, sink: &mut dyn FnMut(WatchMsg)) {
             // SAFETY: viewing the completed u64 buffer as bytes.
             let b = unsafe { std::slice::from_raw_parts(r.buf.as_ptr() as *const u8, (bytes as usize).min(BUF_BYTES)) };
             batch.clear();
-            parse(key, b, ex.is_some(), &mut batch);
+            parse(key, b, r.extended, &mut batch);
             if !batch.is_empty() {
                 sink(WatchMsg::Changes(std::mem::take(&mut batch)));
             }
         }
-        if !issue(r, ex) {
+        if bytes != 0 && (bytes as usize) < BUF_BYTES / 4 {
+            settling.push(key);
+            due.get_or_insert_with(|| Instant::now() + Duration::from_millis(SETTLE_MS));
+        } else if !issue(r, ex) {
             r.alive = false;
             sink(WatchMsg::Lost(key));
         }
@@ -338,5 +393,86 @@ mod tests {
         assert!(seen.contains(&(Action::RenamedNew, "b.txt".to_string())), "{seen:?}");
         assert!(seen.contains(&(Action::Removed, "b.txt".to_string())), "{seen:?}");
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// An extended call that is refused, as on FAT, exFAT or many network
+    /// shares.
+    unsafe extern "system" fn refused(_: HANDLE, _: *mut c_void, _: u32, _: BOOL, _: u32, _: *mut u32, _: *mut OVERLAPPED, _: *const c_void, _: i32) -> BOOL {
+        0
+    }
+
+    #[test]
+    fn falls_back_when_extended_api_is_refused() {
+        let d = std::env::temp_dir().join(format!("seek-watch-fallback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let w = Watcher::start_with(
+            vec![d.to_string_lossy().to_string()],
+            move |m| {
+                let _ = tx.send(m);
+            },
+            Some(refused),
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        std::fs::write(d.join("fat.txt"), "x").unwrap();
+        let mut got = None;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while got.is_none() && std::time::Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(WatchMsg::Changes(c)) => got = c.into_iter().find(|c| c.action == Action::Added && c.rel == "fat.txt"),
+                Ok(WatchMsg::Lost(_)) => panic!("root reported lost instead of falling back"),
+                _ => {}
+            }
+        }
+        w.stop();
+        let c = got.expect("change reported through the classic API");
+        assert!(c.meta.is_none(), "classic records carry no metadata");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    fn record(out: &mut Vec<u8>, extended: bool, action: u32, name: &str, last: bool) {
+        let units: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let head = if extended { 84 } else { 12 };
+        let len = (head + units.len()).next_multiple_of(8);
+        let start = out.len();
+        out.resize(start + len, 0);
+        let r = &mut out[start..];
+        r[0..4].copy_from_slice(&(if last { 0 } else { len as u32 }).to_le_bytes());
+        r[4..8].copy_from_slice(&action.to_le_bytes());
+        if extended {
+            r[16..24].copy_from_slice(&133_000_000_000_000_000i64.to_le_bytes());
+            r[48..56].copy_from_slice(&42i64.to_le_bytes());
+            r[56..60].copy_from_slice(&0x20u32.to_le_bytes());
+            r[80..84].copy_from_slice(&(units.len() as u32).to_le_bytes());
+        } else {
+            r[8..12].copy_from_slice(&(units.len() as u32).to_le_bytes());
+        }
+        r[head..head + units.len()].copy_from_slice(&units);
+    }
+
+    #[test]
+    fn parses_both_record_formats_and_survives_truncation() {
+        for extended in [false, true] {
+            let mut b = Vec::new();
+            record(&mut b, extended, 1, "Şəkil.png", false);
+            record(&mut b, extended, 99, "ignored", false);
+            record(&mut b, extended, 4, "old name.txt", false);
+            record(&mut b, extended, 5, "new name.txt", true);
+            let mut out = Vec::new();
+            parse(3, &b, extended, &mut out);
+            let got: Vec<(Action, &str)> = out.iter().map(|c| (c.action, c.rel.as_str())).collect();
+            assert_eq!(got, [(Action::Added, "Şəkil.png"), (Action::RenamedOld, "old name.txt"), (Action::RenamedNew, "new name.txt")]);
+            assert!(out.iter().all(|c| c.root == 3));
+            assert_eq!(out[0].meta.map(|m| m.size), extended.then_some(42));
+            assert!(out[1].meta.is_none(), "no metadata for the old name");
+            // Every truncation of the buffer parses without reading past it.
+            for n in 0..b.len() {
+                let mut o = Vec::new();
+                parse(0, &b[..n], extended, &mut o);
+                assert!(o.len() <= 3);
+            }
+        }
     }
 }

@@ -89,6 +89,9 @@ pub fn bytes_contain(bytes: &[u8], n: &Needle) -> Check {
 /// Reads `path` (up to `max` bytes) and checks it. Returns the check and
 /// the number of bytes read.
 pub fn file_contains(path: &Path, n: &Needle, max: u64) -> (Check, u64) {
+    if is_placeholder(path) {
+        return (Check::Skipped, 0);
+    }
     let Ok(f) = std::fs::File::open(path) else { return (Check::Skipped, 0) };
     match f.metadata() {
         Ok(m) if m.is_file() && m.len() <= max => {}
@@ -100,6 +103,26 @@ pub fn file_contains(path: &Path, n: &Needle, max: u64) -> (Check, u64) {
     }
     let len = buf.len() as u64;
     (bytes_contain(&buf, n), len)
+}
+
+/// True for a cloud placeholder (OneDrive and other sync providers) or an
+/// offline file, whose content is not on this computer: reading it would
+/// download it. Checked from the directory entry, without opening the file.
+/// A file whose attributes cannot be read is treated the same way.
+#[cfg(windows)]
+pub fn is_placeholder(path: &Path) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_OFFLINE, GetFileAttributesW, INVALID_FILE_ATTRIBUTES};
+    const RECALL_ON_OPEN: u32 = 0x0004_0000;
+    const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+    let w = crate::scan::long_wide(&path.to_string_lossy());
+    // SAFETY: `w` is a NUL-terminated UTF-16 path.
+    let a = unsafe { GetFileAttributesW(w.as_ptr()) };
+    a == INVALID_FILE_ATTRIBUTES || a & (FILE_ATTRIBUTE_OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0
+}
+
+#[cfg(not(windows))]
+pub fn is_placeholder(_path: &Path) -> bool {
+    false
 }
 
 #[cfg(test)]
@@ -145,6 +168,29 @@ mod tests {
         assert_eq!(file_contains(&p, &n, 1024).0, Check::Match);
         assert_eq!(file_contains(&p, &n, 4).0, Check::Skipped);
         assert_eq!(file_contains(&dir.join("missing.txt"), &n, 1024).0, Check::Skipped);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Placeholders (here: a synthetic file marked offline) are never opened.
+    #[cfg(windows)]
+    #[test]
+    fn offline_files_are_not_read() {
+        use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_OFFLINE, SetFileAttributesW};
+        let dir = std::env::temp_dir().join(format!("seek-offline-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("cloud.txt");
+        std::fs::write(&p, "quarterly budget").unwrap();
+        let n = Needle::new("budget").unwrap();
+        assert_eq!(file_contains(&p, &n, 1024).0, Check::Match);
+        let w = crate::scan::wide(&p.to_string_lossy());
+        // SAFETY: NUL-terminated path of a file this test created.
+        assert_ne!(unsafe { SetFileAttributesW(w.as_ptr(), FILE_ATTRIBUTE_OFFLINE) }, 0);
+        assert!(is_placeholder(&p));
+        assert_eq!(file_contains(&p, &n, 1024), (Check::Skipped, 0));
+        // SAFETY: as above.
+        unsafe { SetFileAttributesW(w.as_ptr(), FILE_ATTRIBUTE_NORMAL) };
+        assert!(!is_placeholder(&p));
+        assert!(is_placeholder(&dir.join("missing.txt")), "unreadable attributes count as not local");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
