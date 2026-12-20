@@ -84,6 +84,8 @@ in the issue tracker.
 
 ## Install
 
+Download the files from the [Releases page](https://github.com/Sadixh/seek/releases).
+
 - **Installer:** run `Seek-<version>-setup-x64.exe`. It installs for your
   account only (no administrator rights) and can start Seek when you sign in.
 - **Portable:** unzip `Seek-<version>-portable-x64.zip` anywhere and run
