@@ -1,6 +1,7 @@
 # Builds the installer and portable ZIP as workflow artifacts. Runs only when
 # started by hand, and never publishes a release: distributing the files is a
 # separate, deliberate step by a maintainer.
+# Start it from the Actions tab (Package, Run workflow) on the default branch.
 name: Package
 
 on:
